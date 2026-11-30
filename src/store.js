@@ -20,6 +20,12 @@ const INSIGHTS_FILE = 'insights.json'
 const SHARDS_DIR = 'shards'
 /** ≤0.5.10 的 TS 增强结果缓存目录；0.5.11 起废弃并自愈清理。 */
 const LEGACY_TYPE_CACHE_DIR = 'type-cache'
+/**
+ * 空团队锚点的回收期。团队锚点镜像宿主任务，但"空壳"（没有任何任务级记忆）只是写入被
+ * 去重/提升后留下的残迹：宿主的删除事件不一定能到达每个进程（lead 离线、团队插件卸载），
+ * 超过这个时间、没有绑定、也没有记忆，就回收；有记忆的锚点一律保留（那是知识，不是镜像垃圾）。
+ */
+const STALE_TEAM_ANCHOR_MS = 30 * 24 * 60 * 60 * 1000
 
 const storeCache = new Map()
 /**
@@ -485,6 +491,8 @@ export class ProjectMemoryStore {
      */
     this._createdInsightIds = new Set()
     this._createdTaskIds = new Set()
+    /** 待回收的过期空团队锚点：只在写盘合并后确认"另一进程也没写过"才移除（见 _pruneStaleTeamAnchors）。 */
+    this._staleAnchorIds = new Set()
     /** 上一次 save 是否真的落到盘上（锁竞争/权限失败时为 false）。 */
     this.lastSaveOk = true
     /** `shards/` 的 `.tmp` 清扫节流：NTFS 上 readdir(数千分片) 不便宜，不能每次 save 都扫。 */
@@ -1657,6 +1665,19 @@ export class ProjectMemoryStore {
             continue
           }
           const prev = byId.get(t.id)
+          if (this._staleAnchorIds.has(t.id)) {
+            this._staleAnchorIds.delete(t.id)
+            // 按**合并后**的条目决定：另一进程可能刚给这条锚点写了记忆，不能跟着空壳一起删。
+            const mergedInsights = prev
+              ? mergeTaskInsights(t, prev, this._baseTaskInsightIds.get(t.id) || new Set())
+              : (Array.isArray(t.insights) ? t.insights : [])
+            if (mergedInsights.length === 0) {
+              byId.delete(t.id)
+              this._deletedTaskIds.add(t.id)
+              this._createdTaskIds.delete(t.id)
+              continue
+            }
+          }
           if (!prev) {
             // 同 insights：磁盘缺失 = 对方删了，只有本进程新建的任务才补写。
             if (this._createdTaskIds.has(t.id)) byId.set(t.id, t)
@@ -1685,6 +1706,8 @@ export class ProjectMemoryStore {
         }
         // `removeTask` 已把它从内存数组移除，上面循环看不到；不在这里剔除会在同一次 save 里被写回。
         for (const id of this._deletedTaskIds) byId.delete(id)
+        // 不在本地列表里的候选（已被删除/迁移）不再跟踪；下一轮 prune 会重新登记。
+        this._staleAnchorIds.clear()
         this.tasks = [...byId.values()]
         this._auxVersion++
       }
@@ -1982,17 +2005,47 @@ export class ProjectMemoryStore {
     const bound = new Set(Object.values(this.binding || {}))
     // 团队锚点是宿主任务的镜像，生命周期由宿主（team/task 快照）管：本地容量 GC 不该把它归档，
     // 否则"按 id 直读、从不绑定"的锚点会在任务一多时静默失效，把绑定要求从后门放回来。
+    // 空壳锚点另有过期回收（_pruneStaleTeamAnchors），不靠容量兜底。
     const nonArchived = this.tasks.filter((t) => !t.archived && !bound.has(t.id) && !t.teamTaskId)
-    if (nonArchived.length <= maxTasks) return 0
     const ts = (t) => new Date(t.lastActiveAt || t.updatedAt || t.createdAt || 0).getTime()
-    const sorted = [...nonArchived].sort((a, b) => ts(a) - ts(b))
-    const toArchive = sorted.slice(0, nonArchived.length - maxTasks)
+    const toArchive = nonArchived.length > maxTasks
+      ? [...nonArchived].sort((a, b) => ts(a) - ts(b)).slice(0, nonArchived.length - maxTasks)
+      : []
     for (const task of toArchive) {
       task.archived = true
       this._dirtyTasks = true
     }
     if (toArchive.length) this._auxVersion++
+    this._pruneStaleTeamAnchors(bound)
     return toArchive.length
+  }
+
+  /**
+   * 登记过期空团队锚点，等写盘合并时再回收。团队锚点镜像宿主任务，但没有任何任务级记忆的
+   * 锚点只是写入被去重/提升后留下的残迹；宿主的删除事件不一定能到达每个进程（lead 离线、
+   * 团队插件卸载、团队结束），没有本地回收就会永久留在 tasks.json 和面板里。
+   *
+   * 这里**只登记不删**：本地内存里的空不等于磁盘上也没人写过——另一进程可能刚给这条锚点
+   * 存了记忆。真正移除在 `_mergeAuxFromDisk` 里按合并后的条目决定，避免把别人的写入一起删掉。
+   * 有记忆、刚活动过、仍有会话绑定的锚点都不登记。
+   * @param {Set<string>} bound - 仍有会话绑定的任务 id。
+   * @returns {number} 本轮新登记的条数
+   */
+  _pruneStaleTeamAnchors(bound) {
+    const now = Date.now()
+    const stale = (t) => now - new Date(t.lastActiveAt || t.updatedAt || t.createdAt || 0).getTime() > STALE_TEAM_ANCHOR_MS
+    let added = 0
+    for (const t of this.tasks) {
+      if (!t.teamTaskId || bound.has(t.id) || !stale(t)) continue
+      // 形状异常（insights 不是数组）按"有内容"处理：宁可少回收，也不能把看不懂的数据删掉。
+      if (!Array.isArray(t.insights) || t.insights.length) continue
+      if (this._staleAnchorIds.has(t.id)) continue
+      this._staleAnchorIds.add(t.id)
+      added++
+    }
+    // 没有别的脏数据时 save() 会早退，合并逻辑就跑不到：标记一次脏，让这次 commit 真正落盘并回收。
+    if (added) this._dirtyTasks = true
+    return added
   }
 
   /**

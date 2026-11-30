@@ -7,6 +7,7 @@ import { renderTaskSnapshot, buildTaskPayload } from './tasks.js'
 import { fireReflect } from '../reflection-pipeline.js'
 import { resolveRoute } from '../llm-route.js'
 import { fencedJson, invocationContext } from './invocation.js'
+import { recheckTeamAnchor, taskVisibility, taskVisibleTo } from '../setup/team-task.js'
 import { STEP_STATUSES, sortTasksByRecency, stepContent, stepProgress, stepStatus } from '../util/task-view.js'
 
 /**
@@ -39,8 +40,10 @@ function restAfter(raw, n) {
   return raw.slice(i).replace(/^\s+/, '')
 }
 
-function withTaskSnapshot(config, cwd, sid, store, note) {
-  const tasks = store.getTasks()
+function withTaskSnapshot(config, cwd, sid, store, note, exec = null) {
+  // 快照会写进会话历史：团队锚点只保留本会话可见的那些（与 /tasks 同一判据）。
+  const visible = exec ? taskVisibility(exec) : null
+  const tasks = visible ? store.getTasks().filter(visible) : store.getTasks()
   const active = sortTasksByRecency(tasks.filter((t) => !t.archived))
   const archived = tasks.length - active.length
   const boundId = sid ? store.getBoundTaskId(sid) : null
@@ -69,14 +72,14 @@ export function taskCommandDefinition(config, ctx) {
     input: { hint: 'switch|archive <任务id> | unbind' },
     handler: (invocation) => {
       try {
-        const { session, sid, cwd } = invocationContext(invocation)
+        const { agent, session, sid, cwd } = invocationContext(invocation)
         const raw = (invocation?.rawInput || '').trim()
         const [verb, taskId, ...rest] = raw.split(/\s+/)
 
         // 无参数：等同 /tasks（不报错、不强制输入任务 id）——
         // switch/archive/unbind 由卡片按钮自动调用，用户无需手敲。
         if (!verb) {
-          const snap = renderTaskSnapshot(config, cwd, sid)
+          const snap = renderTaskSnapshot(config, cwd, sid, agent ? { agent } : null)
           if (snap.kind === 'success') {
             snap.text = `[任务] 用法: /task switch|archive <任务id> | unbind（卡片按钮会自动调用；不带参数等同 /tasks）\n\n${snap.text}`
           }
@@ -96,14 +99,14 @@ export function taskCommandDefinition(config, ctx) {
             session.append('todo/write', { todos: [] })
           }
           const note = '已取消当前任务绑定并清空会话任务清单（需要时可让模型重新规划）'
-          return withTaskSnapshot(config, cwd, sid, store, note)
+          return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 
         // 单步原子写：客户端不再回写整份 steps，避免两个并发动作互相覆盖。
         if (verb === 'step' || verb === 'step-move' || verb === 'step-text') {
           if (!taskId) return { kind: 'error', text: `[task] ${verb} 需要任务 id` }
           const task = store.getTask(taskId)
-          if (!task) return { kind: 'error', text: `[task] 找不到任务: ${taskId}` }
+          if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: `[task] 找不到任务: ${taskId}` }
           if (task.teamTaskId) return teamStepsError(task)
           if (!Array.isArray(task.steps)) task.steps = []
           if (verb === 'step') {
@@ -150,7 +153,7 @@ export function taskCommandDefinition(config, ctx) {
           store.markTasksDirty()
           store.save()
           if (shouldAdoptToHost(config)) adoptStepsToSession(session, task)
-          return withTaskSnapshot(config, cwd, sid, store, `已更新「${task.title}」步骤`)
+          return withTaskSnapshot(config, cwd, sid, store, `已更新「${task.title}」步骤`, agent ? { agent } : null)
         }
 
         // /task rename <任务id> <json标题> —— 双击任务标题改名
@@ -165,7 +168,7 @@ export function taskCommandDefinition(config, ctx) {
           title = title.trim()
           if (!title) return { kind: 'error', text: '[task] 标题不能为空' }
           const task = store.getTask(taskId)
-          if (!task) return { kind: 'error', text: `[task] 找不到任务: ${taskId}` }
+          if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: `[task] 找不到任务: ${taskId}` }
           const oldTitle = task.title
           task.title = title
           task.updatedAt = new Date().toISOString()
@@ -175,7 +178,7 @@ export function taskCommandDefinition(config, ctx) {
           store.save()
           const teamNote = task.teamTaskId ? '（仅本地记忆标题，宿主团队任务未变）' : ''
           const note = `已改名「${oldTitle}」→「${title}」${teamNote}`
-          return withTaskSnapshot(config, cwd, sid, store, note)
+          return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 
         // /task todos <json> —— 卡片双击编辑步骤后，把整份新清单写回绑定任务并推宿主
@@ -199,7 +202,7 @@ export function taskCommandDefinition(config, ctx) {
             return { kind: 'error', text: '[task] 未绑定任务，无法编辑步骤；先在卡片上“切换到此任务”' }
           }
           const task = store.getTask(boundId)
-          if (!task) return { kind: 'error', text: '[task] 绑定任务不存在' }
+          if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: '[task] 绑定任务不存在' }
           if (task.teamTaskId) return teamStepsError(task)
           task.steps = norm
           task.updatedAt = new Date().toISOString()
@@ -210,12 +213,16 @@ export function taskCommandDefinition(config, ctx) {
             adoptStepsToSession(session, task, { force: true })
           }
           const note = `已更新「${task.title}」步骤（${norm.length} 条）`
-          return withTaskSnapshot(config, cwd, sid, store, note)
+          return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 
         if (verb === 'switch') {
           const task = store.getTask(taskId)
-          if (!task) return { kind: 'error', text: `[task] 找不到任务: ${taskId}（/tasks 查看）` }
+          if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: `[task] 找不到任务: ${taskId}（/tasks 查看）` }
+          // 原始锚点不经过宿主视图：绑定前补一次复核，宿主已删的任务不再切进来。
+          const check = recheckTeamAnchor({ agent }, task)
+          if (!check.ok && check.reason === 'not-found') return { kind: 'error', text: `[task] 团队任务已不存在: ${task.title}` }
+          if (!check.ok) return { kind: 'error', text: `[task] 读取团队任务失败: ${check.error}` }
           const prevBound = sid ? store.getBoundTaskId(sid) : null
           if (task.archived) task.archived = false
           if (sid) {
@@ -236,12 +243,12 @@ export function taskCommandDefinition(config, ctx) {
           }
           const teamNote = task.teamTaskId ? '；团队任务只共享任务级记忆（步骤请用宿主团队任务板）' : ''
           const note = `已切换绑定: ${describeTask(task)}${sid ? '' : '（拿不到会话 id，未持久绑定）'}${teamNote}`
-          return withTaskSnapshot(config, cwd, sid, store, note)
+          return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 
         if (verb === 'archive') {
           const task = store.getTask(taskId)
-          if (!task) return { kind: 'error', text: `[task] 找不到任务: ${taskId}（/tasks 查看）` }
+          if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: `[task] 找不到任务: ${taskId}（/tasks 查看）` }
           if (task.archived) return { kind: 'error', text: `[task] 已归档: ${task.title}` }
           task.archived = true
           task.updatedAt = new Date().toISOString()
@@ -253,7 +260,7 @@ export function taskCommandDefinition(config, ctx) {
           fireReflect(config, { llm: ctx?.llm }, root, taskId, 'archive', resolveRoute(session ? { agent: { session } } : undefined, config))
           const teamNote = task.teamTaskId ? '；仅本地记忆锚点，宿主团队任务未变' : ''
           const note = `已归档: ${describeTask(task)}（select_task 可恢复）${teamNote}`
-          return withTaskSnapshot(config, cwd, sid, store, note)
+          return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 
         return { kind: 'error', text: `[task] 未知动作: ${verb}（switch|archive）` }
