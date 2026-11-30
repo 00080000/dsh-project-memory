@@ -21,6 +21,7 @@ import { taskCommandDefinition } from '../src/commands/task-actions.js'
 import { buildEntryContent } from '../src/auto-inject.js'
 import { archiveTaskTool } from '../src/tools/task-tools.js'
 import { lessonTool } from '../src/tools/lesson-tools.js'
+import { queryMemoryTool } from '../src/tools/query-memory.js'
 import { isTeamTaskId, teamMemoryTaskId } from '../src/setup/team-task.js'
 
 const config = { memoryDir: '.dsh-project-memory', tasklist: { enabled: true } }
@@ -400,12 +401,147 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   assert.equal(loadStore(dir).getTask('team:team-root:task-2').archived, true, 'archive_task 同样接受宿主 id')
   ok('save_lesson / archive_task 接受宿主团队 id')
 
+  // 没有锚点也不再要求先 select_task：显式 task_id 就是"要写这条任务"，按宿主视图懒建锚点。
+  const lazy = newProject()
+  const lazyViews = { 'task-2': teamView('task-2', '迁移鉴权') }
+  const lazyCfg = { memoryDir: '.dsh-project-memory', insight: { globalFile: path.join(lazy.root, 'global.json') } }
+  const mate = makeExec(lazy.root, 's_mate', teamService(lazyViews))
+  const lazySaved = await lessonTool(lazyCfg).execute({ title: '队友按 id 写', fix: '不绑定会话', task_id: 'task-2' }, mate.exec)
+  assert.match(lazySaved, /^Saved insight/)
+  assert.match(lazySaved, /已新建团队任务记忆锚点（未绑定会话）/)
+  const lazyStore = loadStore(lazy.dir)
+  assert.equal(lazyStore.getBoundTaskId('s_mate'), undefined, '按 id 写入不建立会话绑定')
+  assert.ok(lazyStore.getTask('team:team-root:task-2')?.insights.some((i) => i.title === '队友按 id 写'),
+    '写入落在共享锚点，而不是静默改写成 project scope')
+  const lazyDisk = readTasks(lazy.tasksFile).find((t) => t.id === 'team:team-root:task-2')
+  assert.ok(lazyDisk, '懒建的锚点随这次 save 落盘')
+  assert.ok(lazyDisk.insights.some((i) => i.title === '队友按 id 写'), '锚点里的 insights 也真的落盘（不只是记录 id）')
+  const bindingFile = path.join(lazy.dir, 'binding.json')
+  const bindingDoc = existsSync(bindingFile) ? JSON.parse(readFileSync(bindingFile, 'utf8')) : {}
+  assert.equal(bindingDoc['s_mate'], undefined, '磁盘上没有绑定记录（按 id 写入不建绑定）')
+
+  const ghost = await lessonTool(lazyCfg).execute({ title: 'x', task_id: 'task-99' }, mate.exec)
+  assert.match(ghost, /Task not found: task-99/)
+  assert.match(ghost, /不存在或不属于本团队/, '团队服务在、任务不存在：按找不到处理，不建锚点')
+  assert.equal(loadStore(lazy.dir).getTask('team:team-root:task-99'), undefined, '未知团队 id 不建锚点')
+
+  // 显式 project/global 不解析 task_id（它不是任务级写入），更不能顺手建任务锚点。
+  const beforeTasks = loadStore(lazy.dir).getTasks().length
+  const projectSaved = await lessonTool(lazyCfg).execute(
+    { title: '项目级写入不碰任务树', fix: '以显式 scope 为准', scope: 'project', task_id: 'task-99' }, mate.exec)
+  assert.match(projectSaved, /\[scope=project\]/, '显式 scope 优先于 task_id 推导的默认值')
+  assert.equal(loadStore(lazy.dir).getTasks().length, beforeTasks, '显式 project 不解析/创建任务锚点')
+
+  // 写入被拒（密钥 / 内容校验）时不能说"已新建锚点"，更不能真的建：预检在懒建之前。
+  lazyViews['task-8'] = teamView('task-8', '密钥拒绝')
+  const invalid = await lessonTool(lazyCfg).execute({ task_id: 'task-8' }, mate.exec)
+  assert.match(invalid, /需要 title \/ pattern \/ choice/)
+  assert.equal(loadStore(lazy.dir).getTask('team:team-root:task-8'), undefined, '内容校验失败不建锚点')
+  const secret = await lessonTool(lazyCfg).execute(
+    { title: '带密钥', fix: 'api_key: sk-1234567890abcdef1234567890abcdef', task_id: 'task-8' }, mate.exec)
+  assert.match(secret, /^Failed:/)
+  assert.doesNotMatch(secret, /已新建团队任务记忆锚点/)
+  assert.equal(loadStore(lazy.dir).getTask('team:team-root:task-8'), undefined, '被拒的写入不建锚点（预检在懒建之前）')
+  assert.equal(readTasks(lazy.tasksFile).some((t) => t.id === 'team:team-root:task-8'), false, '被拒的写入不落盘锚点')
+
+  // 空白 task_id 等同没给：不会走到"任务不存在"，按未给处理。
+  const blankSaved = await lessonTool(lazyCfg).execute({ title: '空白 id 当没给', fix: 'x', task_id: '   ' }, mate.exec)
+  assert.match(blankSaved, /^Saved insight/)
+
   const bare = newProject()
   const bareCfg = { memoryDir: '.dsh-project-memory', insight: { globalFile: path.join(bare.root, 'global.json') } }
   const missing = await lessonTool(bareCfg).execute({ title: 'x', task_id: 'task-9' }, makeExec(bare.root, 's_bare').exec)
-  assert.match(missing, /还没有记忆锚点/)
-  assert.match(missing, /select_task task-9/)
-  ok('未绑定的团队 id：错误可执行，不静默丢作用域')
+  assert.match(missing, /Task not found: task-9/)
+  assert.match(missing, /团队服务/, '无团队服务与"任务不存在"要能区分')
+  ok('未绑定也能按宿主 id 写（懒建锚点）；未知 id / 无团队服务仍报可判定的错')
+}
+
+// ---- 16. query_memory 的 task_id：不绑定会话也能按 id 读任务级记忆（团队 + 本地） ----
+{
+  const { root, dir } = newProject()
+  const views = { 'task-2': teamView('task-2', '迁移鉴权') }
+  const team = teamService(views)
+  const cfg = {
+    memoryDir: '.dsh-project-memory',
+    llmQueryExpansion: false,
+    insight: { globalFile: path.join(root, 'global.json') },
+  }
+  const writer = makeExec(root, 's_writer', team)
+  // 写：直接按宿主 id 写，不绑定（懒建锚点）。
+  const saved = await lessonTool(cfg).execute({ title: '任务级：先双写再切读', fix: '回滚只切 flag', task_id: 'task-2' }, writer.exec)
+  assert.match(saved, /^Saved insight/)
+
+  // 本地任务同样按 id 直读（不经过团队路径）。
+  const store = loadStore(dir)
+  const now = new Date().toISOString()
+  store.addTask({ id: 'tsk_local', title: '本地任务', projectRoot: root, steps: null, files: [], archived: false, createdAt: now, updatedAt: now, lastActiveAt: now })
+  saveInsight({ store, raw: { kind: 'lesson', title: '本地任务经验', fix: '按 id 读' }, scope: 'task', taskId: 'tsk_local' })
+  store.save()
+
+  const reader = makeExec(root, 's_reader', team) // 另一个未绑定会话
+  const query = queryMemoryTool({}, cfg)
+  const hit = await query.execute({ query: '双写 回滚', type: 'insight', task_id: 'task-2' }, reader.exec)
+  assert.match(hit, /任务级：先双写再切读/, '未绑定的会话按 task-<n> 能读任务级经验')
+
+  const local = await query.execute({ query: '本地任务经验', type: 'insight', task_id: 'tsk_local' }, reader.exec)
+  assert.match(local, /本地任务经验/, '本地任务同样按 id 直读')
+
+  // 对照组：不给 task_id 且未绑定 → 任务级条目不出现（任务私有性不变）。
+  const control = await query.execute({ query: '双写 回滚', type: 'insight' }, reader.exec)
+  assert.doesNotMatch(control, /任务级：先双写再切读/, '没有 task_id 时任务级不泄露给未绑定会话')
+
+  // 团队任务存在但还没有锚点 → 一行提示，不崩、不阻断其他层。
+  views['task-7'] = teamView('task-7', '还没有记忆')
+  const noMem = await query.execute({ query: '双写', type: 'insight', task_id: 'task-7' }, reader.exec)
+  assert.match(noMem, /还没有任务级记忆/)
+  assert.equal(loadStore(dir).getTask('team:team-root:task-7'), undefined, '只读路径不建锚点')
+
+  // doc/symbol 层不查 task insight：作用域提示不该占它们的首行。
+  const docNoise = await query.execute({ query: '迁移', type: 'doc', task_id: 'task-7' }, reader.exec)
+  assert.doesNotMatch(docNoise, /还没有任务级记忆/)
+
+  // type:'task' 列任务记录，与 task_id（任务级记忆）不是一回事：同时给要明确拒绝而不是静默忽略。
+  const both = await query.execute({ query: '任意', type: 'task', task_id: 'task-2' }, reader.exec)
+  assert.match(both, /lists task records/)
+
+  // 未知 / 别的团队的 id → 可判定的错误，而不是静默空作用域。
+  const ghost = await query.execute({ query: 'x', type: 'insight', task_id: 'task-99' }, reader.exec)
+  assert.match(ghost, /Task not found: task-99/)
+  const badLocal = await query.execute({ query: 'x', type: 'insight', task_id: 'tsk_nope' }, reader.exec)
+  assert.match(badLocal, /任务不存在: tsk_nope/)
+
+  // 原始锚点 id 也不能跨团队读（显式传 team:<other>:task-2）。
+  const nowIso = new Date().toISOString()
+  const otherStore = loadStore(dir)
+  otherStore.addTask({
+    id: 'team:other-team:task-2', teamId: 'other-team', teamTaskId: 'task-2', title: '别队任务',
+    steps: null, files: [], fileMeta: {}, archived: false,
+    insights: [{ id: 'ins_secret_other', kind: 'lesson', scope: 'task', title: '别队的秘密', fix: 'x', createdAt: nowIso, updatedAt: nowIso }],
+    createdAt: nowIso, updatedAt: nowIso, lastActiveAt: nowIso,
+  })
+  otherStore.save()
+  const cross = await query.execute({ query: '别队的秘密', type: 'insight', task_id: 'team:other-team:task-2' }, reader.exec)
+  assert.match(cross, /不属于本团队/, 'raw 锚点 id 也要过团队归属')
+
+  // 空白 task_id 等同没给：不能把已绑定会话的任务级可见性静默清空。
+  const bound = makeExec(root, 's_bound', team)
+  await selectTaskTool(config, {}).execute({ taskId: 'task-2' }, bound.exec)
+  const blankBound = await query.execute({ query: '双写 回滚', type: 'insight', task_id: '   ' }, bound.exec)
+  assert.match(blankBound, /任务级：先双写再切读/, '空白 task_id 回退到会话绑定')
+
+  // 归档任务：任务级记忆不再参与召回（与注入/绑定同一判据），并明确说明原因。
+  const archived = loadStore(dir)
+  archived.updateTask('team:team-root:task-2', { archived: true })
+  archived.save()
+  const afterArchive = await query.execute({ query: '双写 回滚', type: 'insight', task_id: 'task-2' }, reader.exec)
+  assert.doesNotMatch(afterArchive, /任务级：先双写再切读/)
+  assert.match(afterArchive, /已归档/)
+
+  // 宿主软删（锚点还在、事件可能没到）：有团队服务时回查宿主，不能继续读旧记忆。
+  delete views['task-2']
+  const softDeleted = await query.execute({ query: '双写 回滚', type: 'insight', task_id: 'task-2' }, reader.exec)
+  assert.match(softDeleted, /Task not found: task-2/)
+  ok('query_memory task_id：团队/本地按 id 直读；未绑定对照不泄露；未建锚点/未知/归档/软删可判定')
 }
 
 // ---- 17. 同一项目的两个团队：task-<n> 编号会重复，记忆与状态必须按团队树隔离 ----
@@ -495,6 +631,31 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   const archived = handler(invocation(`archive ${anchorId}`))
   assert.match(archived.text, /仅本地记忆锚点，宿主团队任务未变/)
   ok('面板动作与注入卡：团队锚点不接受步骤编辑，宿主任务说明清楚')
+}
+
+// ---- 20. 容量 GC 不归档团队锚点：宿主生命周期管，不是本地容量 ----
+{
+  const { root, dir } = newProject()
+  const store = loadStore(dir)
+  const now = new Date().toISOString()
+  store.addTask({
+    id: 'team:team-root:task-2', teamId: 'team-root', teamTaskId: 'task-2', title: '团队锚点',
+    steps: null, files: [], fileMeta: {}, archived: false,
+    insights: [{ id: 'ins_t', kind: 'lesson', scope: 'task', title: '任务经验', fix: 'x', createdAt: now, updatedAt: now }],
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  // 文件数 0 → maxTasks 下限 5；再放 6 条**更新的**本地未绑定任务，逼 pruneTasks 归档。
+  for (let i = 0; i < 6; i++) {
+    store.addTask({
+      id: `tsk_${i}`, title: `本地 ${i}`, projectRoot: root, steps: null, files: [], fileMeta: {}, archived: false,
+      createdAt: now, updatedAt: now, lastActiveAt: new Date(Date.now() + 1000 * (i + 1)).toISOString(),
+    })
+  }
+  store.commit(() => {})
+  const after = loadStore(dir)
+  assert.equal(after.getTask('team:team-root:task-2').archived, false, '团队锚点不被本地容量 GC 归档')
+  assert.ok(after.getTasks().some((t) => t.id.startsWith('tsk_') && t.archived), '本地未绑定任务仍按容量归档')
+  ok('容量 GC 不归档团队锚点')
 }
 
 console.log(`\nteam-task tests: ${passed} passed`)

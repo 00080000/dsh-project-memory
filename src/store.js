@@ -1980,7 +1980,9 @@ export class ProjectMemoryStore {
     const fileCount = Object.keys(this.files).length
     const maxTasks = Math.min(100, Math.max(5, Math.floor(fileCount / 20)))
     const bound = new Set(Object.values(this.binding || {}))
-    const nonArchived = this.tasks.filter((t) => !t.archived && !bound.has(t.id))
+    // 团队锚点是宿主任务的镜像，生命周期由宿主（team/task 快照）管：本地容量 GC 不该把它归档，
+    // 否则"按 id 直读、从不绑定"的锚点会在任务一多时静默失效，把绑定要求从后门放回来。
+    const nonArchived = this.tasks.filter((t) => !t.archived && !bound.has(t.id) && !t.teamTaskId)
     if (nonArchived.length <= maxTasks) return 0
     const ts = (t) => new Date(t.lastActiveAt || t.updatedAt || t.createdAt || 0).getTime()
     const sorted = [...nonArchived].sort((a, b) => ts(a) - ts(b))
