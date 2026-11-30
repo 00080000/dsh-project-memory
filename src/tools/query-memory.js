@@ -112,9 +112,8 @@ export function queryMemoryTool(ctx, config) {
   return defineTool({
     name: 'query_memory',
     description:
-      'Search project memory: docs, symbols, experience and insights. Returns cited sources or insight ids. '
-      + 'Use before grepping for orientation, a spec constraint, or a past decision. '
-      + 'After a query, update stale or wrong entries right away (save_lesson with that id).',
+      'Search project memory (docs, symbols, experience, insights); returns cited sources or insight ids. '
+      + 'Use before grepping; update stale entries in place.',
     parameters: {
       query: {
         type: 'string',
@@ -125,7 +124,7 @@ export function queryMemoryTool(ctx, config) {
       type: {
         type: 'string',
         enum: ['all', 'doc', 'symbol', 'experience', 'insight', 'task'],
-        description: 'all|doc|symbol|experience|insight|task; default all',
+        description: 'layer; default all',
       },
       task_id: {
         type: 'string',
@@ -133,7 +132,7 @@ export function queryMemoryTool(ctx, config) {
       },
       limit: {
         type: 'number',
-        description: 'max results per layer, default 8, capped at 20; `all` can return up to 3x (docs/symbols, insights, experience)',
+        description: 'max per layer (default 8, max 20)',
       },
     },
     output: TEXT_OUTPUT,

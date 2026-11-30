@@ -24,9 +24,9 @@ for (const def of defs) {
 }
 // 预算按 **token 估算** 判，不按字符：中文字符约 1 token/字，其余约 4 字符/token。
 // 之前只看字符，导致"中文描述省字符"被当成省预算——同样的信息换成英文，字符 +25%、token 反而更少。
-// 基线（2026-11-24，save_lesson 描述瘦身 + 指引移进 project-memory skill）：含工具名 ≈ 1738 token。
-// 2026-11-30 给 query_memory 加 task_id（任务级记忆按 id 直读）后 ≈ 1773 token —— 余量只剩个位数，
-// 再加参数前先瘦身（或抬预算，抬之前先量真实固定开销）。
+// 基线（2026-12-01，把 save_lesson 的 trigger 细则、query_memory 的用法/limit 说明移进
+// project-memory skill）：含工具名 ≈ 1616 token。预算 1660（约 44 token 余量）。
+// 再加参数前先瘦身；抬预算前先量真实的固定开销，不要按字符数拍。
 assert.equal(defs.length, 12, '工具数量变化必须同步检查 schema 预算与注册表')
 // 回归（2026-11-11）：`dsh-memory-tiers` 也注册 `memory_stats`，同进程同时启用时
 // 后注册方会整条 fiber 失败（tool "memory_stats" is already registered）。
@@ -38,7 +38,7 @@ assert.equal(defs.length, 12, '工具数量变化必须同步检查 schema 预�
   assert.equal(new Set(names).size, names.length, '工具名必须唯一')
 }
 console.log(`  tool schema: ${chars} chars · ${cjk} CJK · ~${tokens} tokens (${defs.length} tools)`)
-assert.ok(tokens <= 1780, `tool schema budget exceeded: ~${tokens} tokens (${chars} chars, limit ~1780 tokens)`)
+assert.ok(tokens <= 1660, `tool schema budget exceeded: ~${tokens} tokens (${chars} chars, limit ~1660 tokens)`)
 
 // ---- root 参数：形状与"不传 root 会怎样"的提示只有一处声明 ----
 // 十一份手写副本收敛成 rootParam() 之后，这里把每个工具的 root 契约钉死：
