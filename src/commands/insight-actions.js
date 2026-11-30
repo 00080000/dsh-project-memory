@@ -8,6 +8,7 @@ import { memoryRootFor, normalizeCitationFiles } from '../util/fs.js'
 import { cfgInsight, GlobalStore, normalizeInsight, defaultGlobalFile, saveInsight, recordDeleted, carryUsageFields, mergeOrPushInto, demoteToProject, demoteToTask, pruneItems, refreshDerivedTrigger, putInsightField, INSIGHT_KINDS } from '../insight-store.js'
 import { NO_PROJECT_ROOT_NOTE, projectRootFor } from '../setup/taskbridge.js'
 import { fencedJson, invocationContext } from './invocation.js'
+import { taskVisibility } from '../setup/team-task.js'
 import { isoMs } from '../util/value.js'
 import { bodyFieldOf, pruneKindFields } from '../util/insight-fields.js'
 import { forgetVectorRows } from '../vector-index.js'
@@ -76,8 +77,10 @@ function insSummary(ins, extra = {}) {
   }
 }
 
-function findTaskInsight(store, id) {
+function findTaskInsight(store, id, taskVisible = null) {
   for (const t of store.getTasks() || []) {
+    // 面板动作也可能被别队会话的客户端触发：任务级条目按任务可见性过滤。
+    if (taskVisible && !taskVisible(t)) continue
     const hit = (t.insights || []).find((i) => i.id === id)
     if (hit) return { task: t, insight: hit }
   }
@@ -120,11 +123,14 @@ function compareInsightRecency(a, b) {
  */
 export function listInsights(store, gs, scope, opts = {}) {
   const s = scope || 'project'
+  const taskVisible = opts.taskVisible || null
   // 先收集「原始条目 + 附加字段」，**排序在摘要之前**：摘要会丢掉 createdAt，
   // 而这个字段是稳定全序的第二级键。
   const collected = []
   if (s === 'task') {
     for (const t of store.getTasks() || []) {
+      // 面板载荷会写进会话历史：别队的团队任务条目不能出现在列表里。
+      if (taskVisible && !taskVisible(t)) continue
       for (const i of t.insights || []) collected.push({ raw: i, extra: { taskId: t.id, taskTitle: t.title } })
     }
   } else if (s === 'global') {
@@ -148,14 +154,14 @@ export function listInsights(store, gs, scope, opts = {}) {
  *         archive | restore | delete；scope: task|project|global（列表里条目的当前 scope）。
  * demote 到 task 需要 taskId；promote/global 之上无层级时返回错误。
  */
-export function actInsight({ store, gs, action, scope, id, taskId, cfg }) {
+export function actInsight({ store, gs, action, scope, id, taskId, cfg, taskVisible = null }) {
   const act = action || ''
   const s = scope || 'project'
   if (!id) return { ok: false, text: '需要 id' }
   const invalid = () => ({ ok: false, text: `insight ${id} 不在 ${s} 层（可能已移动/删除）` })
 
   if (s === 'task') {
-    const found = findTaskInsight(store, id)
+    const found = findTaskInsight(store, id, taskVisible)
     if (!found) return invalid()
     const { task, insight } = found
     if (act === 'confirm') {
@@ -250,7 +256,7 @@ export function actInsight({ store, gs, action, scope, id, taskId, cfg }) {
     if (act === 'demote') {
       // project → task（需目标任务）；去重/去留统一走 insight-store 的唯一实现。
       const task = store.getTask(taskId)
-      if (!task) return { ok: false, text: '降级到任务需要 taskId' }
+      if (!task || (taskVisible && !taskVisible(task))) return { ok: false, text: '降级到任务需要 taskId' }
       const moved = demoteToTask(store, taskId, id, new Date().toISOString(), cfg)
       if (!moved.ok) return { ok: false, text: moved.error }
       return {
@@ -310,7 +316,7 @@ export function saveMemoryItem({ store, gs, cfg, scope, fields }) {
 const EDIT_FIELDS = new Set(['title', 'kind', 'body', 'pattern', 'fix', 'problem', 'solution', 'choice', 'reason', 'confidence', 'steps', 'trigger', 'tags', 'files', 'symbols'])
 
 /** 编辑既有条目（title/kind/正文/trigger 等白名单字段）。任务级按 id 在任务池定位。 */
-export function editMemoryItem({ store, gs, scope, id, fields, root }) {
+export function editMemoryItem({ store, gs, scope, id, fields, root, taskVisible = null }) {
   if (!fields || typeof fields !== 'object') return { ok: false, text: 'edit 需要字段对象' }
   const applyTo = (item) => {
     let changed = false
@@ -374,7 +380,7 @@ export function editMemoryItem({ store, gs, scope, id, fields, root }) {
   const s = scope || 'project'
   if (!['task', 'project', 'global'].includes(s)) return { ok: false, text: `未知 scope: ${s}（只认 task/project/global）` }
   if (s === 'task') {
-    const found = findTaskInsight(store, id)
+    const found = findTaskInsight(store, id, taskVisible)
     if (!found) return { ok: false, text: `insight ${id} 不在任务层` }
     const applied = applyTo(found.insight)
     if (!applied.changed) return { ok: false, text: '没有可更新的字段' }
@@ -411,7 +417,8 @@ export function insightCommandDefinition(config, ctx) {
     input: { hint: 'list [scope] [offset] [limit] | <动作> <scope> <id> [taskId]' },
     handler: (invocation) => {
       try {
-        const { cwd } = invocationContext(invocation)
+        const { cwd, agent } = invocationContext(invocation)
+        const taskVisible = agent ? taskVisibility({ agent }) : null
         const lineRaw = (invocation?.rawInput || '').trim()
         const raw = lineRaw.split(/\s+/).filter(Boolean)
         const root = projectRootFor(cwd, config)
@@ -455,7 +462,7 @@ export function insightCommandDefinition(config, ctx) {
             limit = Math.min(n, INSIGHT_PAGE_MAX)
           }
           const { store, gs } = openStores()
-          const payload = listInsights(store, gs, scope, { offset, limit })
+          const payload = listInsights(store, gs, scope, { offset, limit, taskVisible })
           const shown = offset + payload.items.length
           const range = limit === null ? '' : `（显示 ${shown}/${payload.total}）`
           return { kind: 'success', text: fencedJson(`记忆 ${scope}：${payload.count} 条${range}`, JSON.stringify(payload)) }
@@ -501,7 +508,7 @@ export function insightCommandDefinition(config, ctx) {
             return { kind: 'error', text: '[insight] edit 需要 JSON 参数（由面板生成）' }
           }
           const { store, gs } = openStores()
-          return commitBoth(store, gs, editMemoryItem({ store, gs, scope, id, fields, root }))
+          return commitBoth(store, gs, editMemoryItem({ store, gs, scope, id, fields, root, taskVisible }))
         }
         const scope = raw[1]
         const id = raw[2]
@@ -510,7 +517,7 @@ export function insightCommandDefinition(config, ctx) {
           return { kind: 'error', text: '[insight] 用法: /tasks insight <动作|save|edit> …' }
         }
         const { store, gs, cfg } = openStores()
-        return commitBoth(store, gs, actInsight({ store, gs, action: verb, scope, id, taskId, cfg }))
+        return commitBoth(store, gs, actInsight({ store, gs, action: verb, scope, id, taskId, cfg, taskVisible }))
       } catch (err) {
         return { kind: 'error', text: `[insight] ${err?.message || err}` }
       }

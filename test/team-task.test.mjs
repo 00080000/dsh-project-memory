@@ -15,13 +15,15 @@ import { ProjectMemoryStore } from '../src/store.js'
 import { saveInsight } from '../src/insight-store.js'
 import { recallItems } from '../src/recall.js'
 import { listTasksTool, selectTaskTool } from '../src/tools/task-tools.js'
-import { tasksCommandDefinition } from '../src/commands/tasks.js'
+import { renderTaskSnapshot, tasksCommandDefinition } from '../src/commands/tasks.js'
 import { onSessionEvent } from '../src/setup/taskbridge.js'
 import { taskCommandDefinition } from '../src/commands/task-actions.js'
 import { buildEntryContent } from '../src/auto-inject.js'
 import { archiveTaskTool } from '../src/tools/task-tools.js'
 import { lessonTool } from '../src/tools/lesson-tools.js'
 import { queryMemoryTool } from '../src/tools/query-memory.js'
+import { forgetTool } from '../src/tools/forget.js'
+import { insightCommandDefinition } from '../src/commands/insight-actions.js'
 import { isTeamTaskId, teamMemoryTaskId } from '../src/setup/team-task.js'
 
 const config = { memoryDir: '.dsh-project-memory', tasklist: { enabled: true } }
@@ -268,10 +270,8 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   const lead = makeExec(root, 's_lead', teamService(views))
   await selectTaskTool(config, {}).execute({ taskId: 'task-2' }, lead.exec)
 
-  const invocation = (rawInput) => ({
-    agent: { id: 's_lead', session: { id: 's_lead', header: { cwd: root }, append() {} } },
-    rawInput,
-  })
+  // 真实命令调用带 agent.ctx（团队树映射要用）；委托的 agent 必须带同一份服务，否则会被当成"看不到团队"。
+  const invocation = (rawInput) => ({ agent: lead.exec.agent, rawInput })
   const snapshot = tasksCommandDefinition(config, {}).handler(invocation('/tasks'))
   assert.equal(snapshot.kind, 'success')
   assert.match(snapshot.text, /含团队任务 1 套/, '/tasks 总览标出团队任务数量')
@@ -399,6 +399,9 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
 
   await archiveTaskTool(cfg, {}).execute({ taskId: 'task-2' }, lead.exec)
   assert.equal(loadStore(dir).getTask('team:team-root:task-2').archived, true, 'archive_task 同样接受宿主 id')
+  // 归档任务写入保持 `Failed:` 形状（与密文预检 / saveInsight 一致），不因早退改成另一种可解析性。
+  const archivedSave = await lessonTool(cfg).execute({ title: 'x', fix: 'y', task_id: 'task-2' }, lead.exec)
+  assert.match(archivedSave, /^Failed: 任务已归档/)
   ok('save_lesson / archive_task 接受宿主团队 id')
 
   // 没有锚点也不再要求先 select_task：显式 task_id 就是"要写这条任务"，按宿主视图懒建锚点。
@@ -600,7 +603,8 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
 
   const appended = []
   const invocation = (rawInput) => ({
-    agent: { id: 's_lead', session: { id: 's_lead', header: { cwd: root }, append: (...args) => appended.push(args) } },
+    // 复用真实 agent 的 ctx（团队树映射要用），只替换 session 以便收集 append。
+    agent: { ...lead.exec.agent, session: { id: 's_lead', header: { cwd: root }, append: (...args) => appended.push(args) } },
     rawInput,
   })
   const handler = taskCommandDefinition(config, {}).handler
@@ -656,6 +660,175 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   assert.equal(after.getTask('team:team-root:task-2').archived, false, '团队锚点不被本地容量 GC 归档')
   assert.ok(after.getTasks().some((t) => t.id.startsWith('tsk_') && t.archived), '本地未绑定任务仍按容量归档')
   ok('容量 GC 不归档团队锚点')
+}
+
+// ---- 21. 团队锚点按会话隔离：所有按 id / 标题的入口都不串队 ----
+{
+  const { root, dir } = newProject()
+  const views = { 'task-2': teamView('task-2', 'A 队专属任务') }
+  const service = teamService(views)
+  const a = makeExec(root, 's_a', service, 'team-a')
+  const b = makeExec(root, 's_b', service, 'team-b')
+  const cfg = { memoryDir: '.dsh-project-memory', llmQueryExpansion: false, insight: { globalFile: path.join(root, 'global.json') } }
+  const anchor = 'team:team-a:task-2'
+  await selectTaskTool(config, {}).execute({ taskId: 'task-2' }, a.exec)
+  const store = loadStore(dir)
+  saveInsight({ store, raw: { kind: 'lesson', title: 'A 队私有经验', fix: '只给 A 看' }, scope: 'task', taskId: anchor })
+  store.save()
+  const insId = loadStore(dir).getTask(anchor).insights[0].id
+
+  // 列表与面板：B 看不到 A 的团队任务，A 自己能看到（面板载荷会写进会话历史）
+  assert.doesNotMatch(await listTasksTool(config).execute({}, b.exec), /A 队专属任务/)
+  assert.match(await listTasksTool(config).execute({}, a.exec), /A 队专属任务/)
+  assert.doesNotMatch(renderTaskSnapshot(cfg, root, 's_b', b.exec).text, /A 队专属任务/)
+  assert.match(renderTaskSnapshot(cfg, root, 's_a', a.exec).text, /A 队专属任务/)
+
+  // 原始锚点 id：别队拒绝，本队仍可绑定
+  const bSel = JSON.parse(await selectTaskTool(config, {}).execute({ taskId: anchor }, b.exec))
+  assert.equal(bSel.success, false, '别队的原始锚点 id 不能绑定')
+  assert.match(bSel.error, /Task not found/)
+  const aSel = JSON.parse(await selectTaskTool(config, {}).execute({ taskId: anchor }, a.exec))
+  assert.equal(aSel.taskId, anchor, '本队的原始锚点 id 仍可绑定')
+
+  // 归档：别队不能归档本队锚点
+  const bArch = JSON.parse(await archiveTaskTool(config, {}).execute({ taskId: anchor }, b.exec))
+  assert.equal(bArch.success, false, '别队不能归档本队锚点')
+
+  // 按 id 更新 / 删除：别队不可见，A 的条目原样
+  const bUpd = await lessonTool(cfg).execute({ id: insId, fix: 'B 改写' }, b.exec)
+  assert.match(bUpd, /^Failed:/, '按 id 更新不能跨队命中')
+  const bDel = await forgetTool(cfg).execute({ id_or_query: insId }, b.exec)
+  assert.match(bDel, /No matching memory found/, '按 id 删除不能跨队命中')
+  const kept = loadStore(dir).getTask(anchor).insights[0]
+  assert.equal(kept.fix, '只给 A 看', 'A 的条目没有被别队改写或删除')
+
+  // 标题匹配：B 不能借同名绑到 A 的锚点（会新建自己的本地任务）
+  const bTitle = JSON.parse(await selectTaskTool(config, {}).execute({ title: 'A 队专属任务' }, b.exec))
+  assert.notEqual(bTitle.taskId, anchor, '标题匹配不得选中别队团队锚点')
+  assert.equal(bTitle.team, undefined, '匹配到的是本地任务，不是别队锚点')
+
+  // 记忆面板（/tasks insight …）：task 列表与按 id 动作同样只认本会话可见的任务
+  const insightCmd = insightCommandDefinition(cfg, {}).handler
+  const bListPanel = insightCmd({ agent: b.exec.agent, rawInput: 'list task' })
+  assert.doesNotMatch(bListPanel.text, /A 队私有经验/, '记忆面板不列别队任务级条目')
+  const aListPanel = insightCmd({ agent: a.exec.agent, rawInput: 'list task' })
+  assert.match(aListPanel.text, /A 队私有经验/, '本队仍能在记忆面板里看到')
+  const bAct = insightCmd({ agent: b.exec.agent, rawInput: `delete task ${insId}` })
+  assert.equal(bAct.kind, 'error', '按 id 操作别队条目要报错')
+  assert.equal(loadStore(dir).getTask(anchor).insights.length, 1, '面板动作没有删掉别队条目')
+  ok('团队锚点按会话隔离：select/archive/更新/删除/列表/面板都不串队')
+}
+
+// ---- 22. 宿主说任务已删（删除事件没到本进程）：绑定与原始锚点都不能再读写 ----
+{
+  const { root, dir } = newProject()
+  const views = { 'task-2': teamView('task-2', '迁移鉴权') }
+  const service = teamService(views)
+  const a = makeExec(root, 's_a', service, 'team-a')
+  const cfg = { memoryDir: '.dsh-project-memory', llmQueryExpansion: false, insight: { globalFile: path.join(root, 'global.json') } }
+  const anchor = 'team:team-a:task-2'
+  await selectTaskTool(config, {}).execute({ taskId: 'task-2' }, a.exec)
+  const saved = await lessonTool(cfg).execute({ title: '删除前的经验', fix: 'x', task_id: 'task-2' }, a.exec)
+  assert.match(saved, /^Saved insight/)
+
+  delete views['task-2'] // 宿主软删，但 team/task 事件还没到这个进程
+  const q = queryMemoryTool({}, cfg)
+
+  // 显式 host id / 原始锚点 / 会话绑定：三条写入路径都要被宿主复核挡住
+  const byHost = await lessonTool(cfg).execute({ title: '删后写 host', fix: 'x', task_id: 'task-2' }, a.exec)
+  assert.match(byHost, /Task not found/)
+  const byAnchor = await lessonTool(cfg).execute({ title: '删后写锚点', fix: 'x', task_id: anchor }, a.exec)
+  assert.match(byAnchor, /Task not found/)
+  const byBinding = await lessonTool(cfg).execute({ title: '删后写绑定', fix: 'x' }, a.exec)
+  assert.match(byBinding, /Task not found/)
+  assert.equal(loadStore(dir).getTask(anchor).insights.length, 1, '被拒的写入没有落进已删任务的锚点')
+
+  // 读：任务级记忆不再召回并说明原因；显式 id 仍按找不到报
+  const hit = await q.execute({ query: '删除前的经验', type: 'insight' }, a.exec)
+  assert.doesNotMatch(hit, /## Insights/, '已删任务的条目不再作为命中返回')
+  assert.match(hit, /不参与召回/)
+  const explicit = await q.execute({ query: '删除前的经验', type: 'insight', task_id: 'task-2' }, a.exec)
+  assert.match(explicit, /Task not found/)
+  const rawSel = JSON.parse(await selectTaskTool(config, {}).execute({ taskId: anchor }, a.exec))
+  assert.equal(rawSel.success, false, '宿主已删的锚点不能再绑进会话')
+  ok('宿主说任务已删：绑定/原始锚点/显式 id 都不再读写')
+}
+
+// ---- 23. 过期空团队锚点回收：有记忆 / 新 / 绑定的都保留 ----
+{
+  const { root, dir } = newProject()
+  const store = loadStore(dir)
+  const now = new Date()
+  const old = new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000).toISOString()
+  const fresh = now.toISOString()
+  const anchor = (teamTaskId, extra = {}) => ({
+    id: `team:t:${teamTaskId}`, teamId: 't', teamTaskId, title: teamTaskId,
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: old, updatedAt: old, lastActiveAt: old, ...extra,
+  })
+  store.addTask(anchor('task-1')) // 过期空壳 → 回收
+  store.addTask(anchor('task-2', { createdAt: fresh, updatedAt: fresh, lastActiveAt: fresh })) // 新空壳 → 保留
+  store.addTask(anchor('task-3', {
+    insights: [{ id: 'ins_keep', kind: 'lesson', scope: 'task', title: '旧经验', fix: 'x', createdAt: old, updatedAt: old }],
+  })) // 有记忆 → 保留
+  const boundEmpty = anchor('task-4')
+  store.addTask(boundEmpty)
+  store.setBinding('s_bound', boundEmpty.id) // 绑定中 → 保留
+  store.commit(() => {})
+  const after = loadStore(dir)
+  assert.equal(after.getTask('team:t:task-1'), undefined, '过期空锚点被回收')
+  assert.ok(after.getTask('team:t:task-2'), '新空锚点保留（刚写入的镜像）')
+  assert.ok(after.getTask('team:t:task-3'), '有记忆的锚点保留（知识不是镜像垃圾）')
+  assert.ok(after.getTask('team:t:task-4'), '绑定中的锚点保留')
+  ok('过期空团队锚点回收：有记忆/新/绑定的都保留')
+
+  // 跨进程保护：本地仍看到空壳时，另一进程已经给这条锚点写了记忆 → 回收必须作废。
+  const raceRoot = newProject()
+  const race = loadStore(raceRoot.dir)
+  const raceFresh = new Date().toISOString()
+  race.addTask({
+    id: 'team:t:task-9', teamId: 't', teamTaskId: 'task-9', title: '竞态锚点',
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: raceFresh, updatedAt: raceFresh, lastActiveAt: raceFresh,
+  })
+  race.commit(() => {}) // 空壳先落盘（此刻未过期，不登记回收）
+  const disk = JSON.parse(readFileSync(raceRoot.tasksFile, 'utf8'))
+  disk.find((t) => t.id === 'team:t:task-9').insights.push({
+    id: 'ins_remote', kind: 'lesson', scope: 'task', title: '另一进程写的', fix: 'x', createdAt: old, updatedAt: old,
+  })
+  writeFileSync(raceRoot.tasksFile, JSON.stringify(disk)) // 另一进程写进了记忆
+  // 本地这份还是旧快照：看不见那条记忆、时间戳也已过期 —— 回收必须按合并结果作废。
+  const localAnchor = race.getTask('team:t:task-9')
+  localAnchor.updatedAt = old
+  localAnchor.lastActiveAt = old
+  race.commit(() => {})
+  const raced = loadStore(raceRoot.dir).getTask('team:t:task-9')
+  assert.ok(raced, '合并后有条目的锚点不能被回收')
+  assert.equal(raced.insights.length, 1, '另一进程刚写的记忆没有跟着空壳被删')
+  ok('过期空锚点回收有跨进程保护：合并后有条目就不删')
+}
+
+// ---- 24. 跨任务去重只扫可见任务：别队私有条目不被合并 ----
+{
+  const { dir } = newProject()
+  const store = loadStore(dir)
+  const now = new Date().toISOString()
+  const task = (id, teamId) => ({
+    id, teamId, teamTaskId: 'task-1', title: teamId, steps: null, files: [], fileMeta: {},
+    archived: false, insights: [], createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.addTask(task('team:a:task-1', 'a'))
+  store.addTask(task('team:b:task-1', 'b'))
+  const raw = { kind: 'lesson', title: '同一条跨队经验', fix: '只应落在可见任务' }
+  assert.equal(saveInsight({ store, raw, scope: 'task', taskId: 'team:a:task-1' }).ok, true)
+  const bVisible = (t) => t.id.startsWith('team:b:')
+  assert.equal(saveInsight({ store, raw, scope: 'task', taskId: 'team:b:task-1', taskVisible: bVisible }).ok, true)
+  const aIns = store.getTask('team:a:task-1').insights
+  const bIns = store.getTask('team:b:task-1').insights
+  assert.equal(aIns.length, 1, 'A 的条目没有被 B 的写入合并')
+  assert.equal(bIns.length, 1, 'B 自己新建一条（不跨队去重）')
+  assert.notEqual(aIns[0].id, bIns[0].id, '两条互不覆盖')
+  ok('跨任务去重只扫可见任务：别队私有条目不被合并')
 }
 
 console.log(`\nteam-task tests: ${passed} passed`)

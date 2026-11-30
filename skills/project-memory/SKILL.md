@@ -25,6 +25,8 @@ Query it before re-deriving; write to it only after something has been verified.
 - When resuming: call `list_tasks`, then `select_task` if one matches the current work. In a team,
   bind the host team task (`select_task task-<n>`) so the lead and teammates share its task-level
   memory (the returned memory task id starts with `team:`; use that id with the other tools).
+  A team task's memory stays inside that team: another team's sessions see no such task in
+  `list_tasks` / the panel and cannot read or write it by id.
   Binding is still what drives automatic injection (task card + task-level memories), todo sync
   and the default task scope; for one-off access, `query_memory` / `save_lesson` also accept
   `task_id` (local id or host `task-<n>`) to reach the same task-level memory directly.

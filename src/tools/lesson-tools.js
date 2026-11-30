@@ -7,7 +7,7 @@ import { saveInsight, containsSecretFields, defaultGlobalFile, GlobalStore } fro
 import { ensureGlobalInit } from '../global-seed.js'
 import { INSIGHT_KINDS, INSIGHT_SCOPES } from '../insight-store.js'
 import { sessionIdOf } from '../util/task-view.js'
-import { ensureTeamTaskRecord, isTeamTaskId, memoryTaskIdFor, resolveTeamTask, teamAnchorVisible, teamIdOf } from '../setup/team-task.js'
+import { ensureTeamTaskRecord, isTeamTaskId, memoryTaskIdFor, recheckTeamAnchor, resolveTeamTask, taskVisibility, teamIdOf } from '../setup/team-task.js'
 import { createVectorRerank, vectorItemsFrom } from '../vector-index.js'
 import { createWriteCosine } from '../auto-inject.js'
 
@@ -108,8 +108,13 @@ export function lessonTool(config) {
       // 空白 task_id 等同没给：否则它会被当成合法 id 一路走到"任务不存在"，或者（读路径）
       // 把会话绑定顶掉。任务 id 的形状是 tsk_… / task-<n> / team:…，都不含空白。
       const explicitTaskId = typeof args.task_id === 'string' ? args.task_id.trim() : args.task_id
+      // 团队树只解析一次：下面的准入判定、按 id 更新与跨任务去重共用同一份可见性。
+      const taskVisible = taskVisibility(exec)
       let taskId = explicitTaskId || boundTaskId
       let anchorNote = ''
+      // 本次调用是否已经问过宿主这个团队任务还在不在：team id 的解析/懒建本身会问一次，
+      // 原始锚点 id 与会话绑定这两条路径没问过，后面统一补一次复核。
+      let hostChecked = false
       // 团队任务 id（task-<n>）不是本地任务 id：已有锚点就复用，没有就按宿主视图**懒建**。
       // 显式 task_id 本身已经表达了"要写这条任务"，不再要求先 select_task —— 队友 claim 后
       // 直接按宿主 id 写，lead 也能按同一个 id 读（读路径见 query_memory 的 task_id）。
@@ -123,12 +128,14 @@ export function lessonTool(config) {
           // 锚点可能比宿主的删除事件活得久（team/task 只追加到 lead 会话）：软删 / 换了团队时
           // 不能再往旧锚点写。unavailable / no-caller 是离线降级，允许继续用已有锚点。
           const resolved = resolveTeamTask(exec, taskId)
+          hostChecked = true
           if (!resolved.ok && resolved.reason === 'not-found') {
             return truncate(JSON.stringify({ success: false, error: `Task not found: ${taskId}（团队任务不存在或不属于本团队）` }), config.maxOutputChars || 8000)
           }
           taskId = existing
         } else {
           const resolved = resolveTeamTask(exec, taskId)
+          hostChecked = true
           if (!resolved.ok) {
             // 宿主 RPC 失败不是"任务不存在"：分开报，模型才知道该重试而不是改写 id。
             if (resolved.reason === 'error') {
@@ -157,23 +164,33 @@ export function lessonTool(config) {
         }
       }
 
-      // 原始锚点 id（team:<root>:task-<n>）也可能被显式传进来：团队锚点只对本团队可见。
-      // 绑定来的锚点由 select_task 建立，不在这里重复判定（老宿主上仍可读写自己绑定的任务）。
+      // 任务级写入的准入：可见性对所有来源（显式 id / 原始锚点 / 会话绑定）一致；
+      // 原始锚点与绑定不经过宿主视图，还要补一次宿主复核——删除事件不一定能到达每个进程。
       // 归档守卫 saveInsight 里也会查，但那里拿到的是解析后的锚点键（team:…）；对调用方要报
       // 它传进来的 id，模型才知道该解归档哪一条。
       if (!args.id && wantsTaskScope && taskId) {
         const target = store.getTask(taskId)
-        if (explicitTaskId && !teamAnchorVisible(target, teamIdOf(exec))) {
+        if (target && !taskVisible(target)) {
           return truncate(JSON.stringify({
             success: false,
-            error: `Task not found: ${explicitTaskId}（团队任务不存在或不属于本团队）`,
+            error: `Task not found: ${explicitTaskId || taskId}（团队任务不存在或不属于本团队）`,
           }), config.maxOutputChars || 8000)
         }
+        if (target && !hostChecked) {
+          const check = recheckTeamAnchor(exec, target)
+          if (!check.ok && check.reason === 'not-found') {
+            return truncate(JSON.stringify({
+              success: false,
+              error: `Task not found: ${explicitTaskId || taskId}（团队任务不存在或不属于本团队）`,
+            }), config.maxOutputChars || 8000)
+          }
+          if (!check.ok) {
+            return truncate(JSON.stringify({ success: false, error: `读取团队任务失败: ${check.error}` }), config.maxOutputChars || 8000)
+          }
+        }
         if (target && target.archived) {
-          return truncate(JSON.stringify({
-            success: false,
-            error: `任务已归档: ${explicitTaskId || taskId}（先 select_task 解归档再写入）`,
-          }), config.maxOutputChars || 8000)
+          // 与 saveInsight / 密文预检同一条失败形状：`Failed:`，别让归档提示变成另一种可解析性。
+          return truncate(`Failed: 任务已归档: ${explicitTaskId || taskId}（先 select_task 解归档再写入）`, config.maxOutputChars || 8000)
         }
       }
 
@@ -194,8 +211,10 @@ export function lessonTool(config) {
       }
 
       let result
+      // 就地更新按 id 找条目、跨任务去重扫任务池，都要过同一道团队可见性：别队的私有条目
+      // 既不能被这条写入改写，也不能在 hint 里被回显出来。
       store.commit((s) => {
-        result = saveInsight({ store: s, globalStore, raw, scope, taskId, cfg, source: 'agent', cosine })
+        result = saveInsight({ store: s, globalStore, raw, scope, taskId, cfg, source: 'agent', cosine, taskVisible })
         return result
       })
       // global 变更（global scope 直写或 project 自动提升）单独落盘

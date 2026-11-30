@@ -11,8 +11,8 @@ import { cfgEngine } from '../auto-inject.js'
 import { createVectorRerank, vectorItemsFrom } from '../vector-index.js'
 import { resolveLinkedSymbols } from '../link.js'
 import { truncate } from '../util/text.js'
-import { stepContent, stepStatus } from '../util/task-view.js'
-import { isTeamTaskId, resolveTeamTask, teamAnchorVisible, teamIdOf, teamMemoryTaskId } from '../setup/team-task.js'
+import { stepContent, stepStatus, sessionIdOf } from '../util/task-view.js'
+import { isTeamTaskId, recheckTeamAnchor, resolveTeamTask, taskVisibleTo, teamIdOf, teamMemoryTaskId } from '../setup/team-task.js'
 import { cfgValue } from '../util/config.js'
 function toAbs(root, rel) {
   return path.isAbsolute(rel) ? rel : path.join(root, rel)
@@ -93,6 +93,8 @@ function resolveTaskScope(store, rawId, exec) {
       if (!teamId) return { error: `Task not found: ${id}（无法确定所属团队树：subagents 服务不可用，团队任务无法按 id 读取）` }
       return { taskId: null, note: `团队任务 ${id} 还没有任务级记忆（save_lesson 带 task_id 写入后才会有）` }
     }
+    // 锚点键自带团队树，理论上必属本团队；跨进程合并/手改数据仍可能让 teamId 漂移，按不可见处理。
+    if (!taskVisibleTo(record, exec)) return { error: `Task not found: ${id}（团队任务不存在或不属于本团队）` }
     return record.archived
       ? { taskId: null, note: `团队任务 ${id} 已归档：任务级记忆不参与召回` }
       : { taskId: anchor, note: '' }
@@ -100,12 +102,42 @@ function resolveTaskScope(store, rawId, exec) {
   const record = store.getTask(id)
   if (!record) return { error: `任务不存在: ${id}（list_tasks 查看全部）` }
   // 原始锚点 id（team:<root>:task-<n>）也能被显式传进来：团队锚点只对本团队可见。
-  if (!teamAnchorVisible(record, teamIdOf(exec))) {
+  if (!taskVisibleTo(record, exec)) {
     return { error: `Task not found: ${id}（团队任务不存在或不属于本团队）` }
   }
+  // 这条路径不经过宿主视图：补一次复核，宿主已删的团队任务不再返回旧记忆。
+  const check = recheckTeamAnchor(exec, record)
+  if (!check.ok && check.reason === 'not-found') {
+    return { error: `Task not found: ${id}（团队任务不存在或不属于本团队）` }
+  }
+  if (!check.ok) return { error: `读取团队任务失败: ${check.error}` }
   return record.archived
     ? { taskId: null, note: `任务已归档: ${id}（先 select_task 解归档再读）` }
     : { taskId: id, note: '' }
+}
+
+/**
+ * 默认（会话绑定）作用域。绑定也可能过期：团队锚点按宿主复核降级成一行提示，
+ * 不阻断文档/项目层结果；本地任务照旧。绑定到别队锚点（历史数据/手改 binding）
+ * 按不可见处理，不能借"以前绑过"继续读。
+ * @returns {{taskId: string|null, note: string}}
+ */
+function resolveBoundTaskScope(store, exec, boundTaskId) {
+  if (!boundTaskId) return { taskId: null, note: '' }
+  const record = store.getTask(boundTaskId)
+  if (!record) return { taskId: null, note: '' }
+  if (!taskVisibleTo(record, exec)) {
+    return { taskId: null, note: `绑定的任务 ${boundTaskId} 不属于本团队：任务级记忆不参与召回` }
+  }
+  if (record.archived) return { taskId: null, note: `任务已归档: ${boundTaskId}（先 select_task 解归档再读）` }
+  const check = recheckTeamAnchor(exec, record)
+  if (!check.ok && check.reason === 'not-found') {
+    return { taskId: null, note: `团队任务 ${boundTaskId} 已不存在：任务级记忆不参与召回（先 select_task 确认）` }
+  }
+  if (!check.ok) {
+    return { taskId: null, note: `读取团队任务失败: ${check.error}（任务级记忆本次不参与召回）` }
+  }
+  return { taskId: boundTaskId, note: '' }
 }
 
 export function queryMemoryTool(ctx, config) {
@@ -155,7 +187,7 @@ export function queryMemoryTool(ctx, config) {
       // task 级 insight 的可见性：显式 task_id 优先，否则用会话绑定；global 级始终可见。
       // 先校验 task_id 再决定要不要调 LLM 扩写查询 —— 拼错的 id 不该先花一次模型调用。
       // 空白串等同没给：否则"显式覆盖绑定"会把任务级可见性静默清空。
-      const sessionId = exec?.agent?.session?.id
+      const sessionId = sessionIdOf(exec)
       const boundTaskId = sessionId && typeof store.getBoundTaskId === 'function' ? store.getBoundTaskId(sessionId) : null
       const explicitTaskId = typeof args.task_id === 'string' ? args.task_id.trim() : ''
       // type='task' 列的是任务记录，task_id 选的是任务级记忆（insight/experience 层）；
@@ -163,7 +195,7 @@ export function queryMemoryTool(ctx, config) {
       if (explicitTaskId && type === 'task') {
         return 'task_id selects task-level memory (insight / experience layers); type:"task" lists task records. Use one or the other (list_tasks shows task records).'
       }
-      const taskScope = explicitTaskId ? resolveTaskScope(store, explicitTaskId, exec) : { taskId: boundTaskId, note: '' }
+      const taskScope = explicitTaskId ? resolveTaskScope(store, explicitTaskId, exec) : resolveBoundTaskScope(store, exec, boundTaskId)
       if (taskScope.error) return taskScope.error
       // 作用域提示只对查 task insight 的层有意义：doc/symbol 查询不该被"任务还没有记忆"占首行。
       const taskNoteApplies = type === 'all' || type === 'insight' || type === 'experience'

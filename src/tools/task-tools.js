@@ -5,7 +5,7 @@ import { truncate } from '../util/text.js'
 import { sessionIdOf, sortTasksByRecency, stepProgress, timeAgo } from '../util/task-view.js'
 import { genTaskId, adoptStepsToSession, shouldAdoptToHost } from '../setup/taskbridge.js'
 import { hash8 } from '../util/hash.js'
-import { ensureTeamTaskRecord, isTeamTaskId, memoryTaskIdFor, resolveTeamTask, teamIdOf } from '../setup/team-task.js'
+import { ensureTeamTaskRecord, isTeamTaskId, memoryTaskIdFor, recheckTeamAnchor, resolveTeamTask, taskVisibility, taskVisibleTo, teamIdOf } from '../setup/team-task.js'
 import { fireReflect } from '../reflection-pipeline.js'
 import { resolveRoute } from '../llm-route.js'
 
@@ -33,7 +33,9 @@ export function listTasksTool(config) {
     output: TEXT_OUTPUT,
     async execute(args, exec) {
       const { store } = openProjectContext(exec, args, config)
-      const tasks = sortTasksByRecency(store.getTasks())
+      // 团队锚点只对所属团队可见：列表也是模型读任务的入口，不能把别队的私有任务标题带出去。
+      const visible = taskVisibility(exec)
+      const tasks = sortTasksByRecency(store.getTasks().filter(visible))
       if (!tasks.length) {
         return '任务记录: 0 套（先做一步再建清单，或用 select_task 新建）'
       }
@@ -101,7 +103,15 @@ export function selectTaskTool(config, host) {
           hint = ensured.created ? '已关联团队任务（新建共享记忆锚点）' : '已关联团队任务（沿用已有任务记忆）'
         } else {
           task = store.getTask(args.taskId)
-          if (!task) return error(`Task not found: ${args.taskId}`)
+          // 原始锚点 id（select_task 回给模型的那个记忆任务 id）也可能被显式传回来：
+          // 别队锚点按找不到处理，不能靠猜 id 把会话绑到别人的私有记忆上。
+          if (!task || !taskVisibleTo(task, exec)) return error(`Task not found: ${args.taskId}`)
+          // 这条路径不经过宿主视图，绑定/续做前补一次复核：宿主已删的任务不再绑进会话。
+          const check = recheckTeamAnchor(exec, task)
+          if (!check.ok && check.reason === 'not-found') {
+            return error(`Task not found: ${args.taskId}（团队任务不存在或不属于本团队）`)
+          }
+          if (!check.ok) return error(`读取团队任务失败: ${check.error}`)
         }
         if (task.archived) {
           task.archived = false
@@ -113,13 +123,19 @@ export function selectTaskTool(config, host) {
           hint = (hint ? hint + '；' : '') + `已改名「${args.title}」`
         }
       } else {
-        const matches = store.getTasks().filter((t) => t.title === args.title)
+        const matchVisible = taskVisibility(exec)
+        const matches = store.getTasks().filter((t) => t.title === args.title && matchVisible(t))
         if (matches.length > 1) {
           const candidates = matches.map((t) => ({ taskId: t.id, title: t.title, updatedAt: t.updatedAt, archived: t.archived }))
           return truncate(JSON.stringify({ success: false, error: '多个同名任务', candidates }), config.maxOutputChars)
         }
         if (matches.length === 1) {
           task = matches[0]
+          const check = recheckTeamAnchor(exec, task)
+          if (!check.ok && check.reason === 'not-found') {
+            return error(`Task not found: ${task.id}（团队任务不存在或不属于本团队）`)
+          }
+          if (!check.ok) return error(`读取团队任务失败: ${check.error}`)
           if (task.archived) {
             task.archived = false
             hint = '已解归档'
@@ -225,7 +241,7 @@ export function archiveTaskTool(config, host) {
     async execute(args, exec) {
       const { root, store } = openProjectContext(exec, args, config)
       const task = store.getTask(memoryTaskIdFor(store, args.taskId, teamIdOf(exec)))
-      if (!task) return truncate(JSON.stringify({ success: false, error: 'Task not found' }), config.maxOutputChars)
+      if (!task || !taskVisibleTo(task, exec)) return truncate(JSON.stringify({ success: false, error: 'Task not found' }), config.maxOutputChars)
       if (task.archived) return truncate(JSON.stringify({ success: false, error: 'Already archived' }), config.maxOutputChars)
       task.archived = true
       task.updatedAt = new Date().toISOString()

@@ -2,6 +2,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { TEXT_OUTPUT, persistenceNote, rootParam } from './output.js'
 import { openProjectContext } from './context.js'
 import { DELETED_KEEP, GlobalStore, defaultGlobalFile, removeMemory } from '../insight-store.js'
+import { taskVisibility } from '../setup/team-task.js'
 import { forgetVectorRows } from '../vector-index.js'
 
 /** 回报用的一行：`ins_xxx《标题》(project)`。标题已在 removeMemory 里截断。 */
@@ -46,7 +47,14 @@ export function forgetTool(config) {
       const globalStore = new GlobalStore(cfg.globalFile || defaultGlobalFile()).load()
       let res
       store.commit((s) => {
-        res = removeMemory({ store: s, globalStore, idOrQuery: args.id_or_query, maxMatches: cfg.maxForgetMatches })
+        res = removeMemory({
+          store: s,
+          globalStore,
+          idOrQuery: args.id_or_query,
+          maxMatches: cfg.maxForgetMatches,
+          // 按 id / 关键词都不能删到本会话看不见的团队任务记忆（别队的私有条目）。
+          taskVisible: taskVisibility(exec),
+        })
         return res
       })
       globalStore.commit() // global 侧若被删过才落盘

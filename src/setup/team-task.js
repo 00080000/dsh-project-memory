@@ -141,6 +141,46 @@ export function teamAnchorVisible(record, teamId) {
 }
 
 /**
+ * 任务记录对调用者是否可用：本地任务恒可见；团队锚点只对所属团队树可见。
+ * 拿不到团队树时团队锚点按不可见处理（fail-closed）——访问判定宁可报"找不到"，
+ * 也不能让一个猜到的 id / 标题串到别的团队的私有记忆。
+ * @param {object} record - 本地任务记录。
+ * @param {object} exec - 工具执行上下文或命令调用（需要 `agent`）。
+ * @returns {boolean}
+ */
+export function taskVisibleTo(record, exec) {
+  return teamAnchorVisible(record, teamIdOf(exec))
+}
+
+/**
+ * 生成"这条任务对该会话是否可见"的判定函数：团队树只解析一次，适合在任务池 / 任务列表
+ * 的循环里反复判定（每次 `taskVisibleTo` 都会重新探测 subagents 服务）。
+ * @param {object} exec - 工具执行上下文或命令调用（需要 `agent`）。
+ * @returns {(record: object) => boolean}
+ */
+export function taskVisibility(exec) {
+  const teamId = teamIdOf(exec)
+  return (record) => teamAnchorVisible(record, teamId)
+}
+
+/**
+ * 已落盘团队锚点的宿主复核：只有宿主**明确**说"没有这个任务"才算失效；拿不到宿主
+ * （`unavailable` / `no-caller` / RPC 失败）是离线降级，不能据此把已有记忆判死。
+ * 用于显式原始锚点、会话绑定这两条不经过宿主视图解析的路径。
+ * @param {object} exec - 工具执行上下文。
+ * @param {object} record - 本地任务记录（可带 `teamTaskId`）。
+ * @returns {{ok: true, degraded?: string} | {ok: false, reason: 'not-found'|'error', error?: string}}
+ */
+export function recheckTeamAnchor(exec, record) {
+  if (!record || !record.teamTaskId) return { ok: true }
+  const resolved = resolveTeamTask(exec, record.teamTaskId)
+  if (resolved.ok) return { ok: true }
+  if (resolved.reason === 'not-found') return { ok: false, reason: 'not-found' }
+  if (resolved.reason === 'error') return { ok: false, reason: 'error', error: resolved.error }
+  return { ok: true, degraded: resolved.reason }
+}
+
+/**
  * 团队任务对应的本地记忆任务记录：已有就复用，没有就按宿主视图懒建一条。
  *
  * 标题只在新建时取宿主的 `subject`；之后不跟着变 —— 用户可能已经用 `select_task` 的 `title`

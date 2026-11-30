@@ -6,6 +6,7 @@ import { ProjectMemoryStore } from '../store.js'
 import { NO_PROJECT_ROOT_NOTE, projectRootFor } from '../setup/taskbridge.js'
 import { fencedJson, invocationContext } from './invocation.js'
 import { sortTasksByRecency, stepContent, stepProgress, stepStatus, timeAgo } from '../util/task-view.js'
+import { taskVisibility } from '../setup/team-task.js'
 
 // 快照会原样写进会话历史（command/done），没有上限时一个异常任务就能把单条消息撑到几十 MB。
 // 截断只发生在**展示载荷**里，不碰 store；超出部分由 totals 告知调用方。
@@ -54,13 +55,19 @@ export function buildTaskPayload(tasks, boundId, archived, root = null) {
 
 /**
  * 生成 /tasks 类快照的完整输出文本（人类可读总览 + JSON 载荷）。
- * 任务动作命令复用同一函数，面板只需解析尾部 JSON 即可刷新。
+ * `exec`（`{ agent }`）给定时就只保留该会话可见的任务：快照会写进会话历史，
+ * 别队的团队锚点连同 insight id/标题都不能从这里漏给模型；没有 agent 上下文时按旧行为展示全部。
+ * @param {object} config
+ * @param {string} cwd
+ * @param {string|null} sid
+ * @param {object|null} [exec]
  */
-export function renderTaskSnapshot(config, cwd, sid) {
+export function renderTaskSnapshot(config, cwd, sid, exec = null) {
   const root = projectRootFor(cwd, config)
   if (!root) return { kind: 'error', text: NO_PROJECT_ROOT_NOTE }
   const store = new ProjectMemoryStore(memoryRootFor(root, config.memoryDir)).load()
-  const tasks = store.getTasks()
+  const visible = exec ? taskVisibility(exec) : null
+  const tasks = visible ? store.getTasks().filter(visible) : store.getTasks()
   // 最近活跃的在前：面板/`/tasks`/list_tasks 三处同一份顺序（见 util/task-view.js）。
   const active = sortTasksByRecency(tasks.filter((t) => !t.archived))
   const archived = tasks.length - active.length
@@ -100,8 +107,8 @@ export function tasksCommandDefinition(config, ctx) {
     description: '查看本项目的任务清单（几套任务、进度、涉及文件、当前绑定）',
     handler: (invocation) => {
       try {
-        const { cwd, sid } = invocationContext(invocation)
-        return renderTaskSnapshot(config, cwd, sid)
+        const { agent, cwd, sid } = invocationContext(invocation)
+        return renderTaskSnapshot(config, cwd, sid, agent ? { agent } : null)
       } catch (err) {
         return { kind: 'error', text: `[tasks] ${err?.message || err}` }
       }

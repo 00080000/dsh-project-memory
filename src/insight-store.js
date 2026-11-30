@@ -433,14 +433,18 @@ export function reinforceOnly(existing, base, nowIso) {
   return existing
 }
 
-function allTaskInsights(store) {
+function allTaskInsights(store, taskVisible = null) {
   const out = []
-  for (const t of store.getTasks() || []) for (const ins of t.insights || []) out.push(ins)
+  for (const t of store.getTasks() || []) {
+    if (taskVisible && !taskVisible(t)) continue
+    for (const ins of t.insights || []) out.push(ins)
+  }
   return out
 }
 
-function taskContaining(store, insightId) {
+function taskContaining(store, insightId, taskVisible = null) {
   for (const t of store.getTasks() || []) {
+    if (taskVisible && !taskVisible(t)) continue
     if ((t.insights || []).some((i) => i.id === insightId)) return t
   }
   return null
@@ -707,7 +711,7 @@ export class GlobalStore {
  * 模型不该为了改一条记忆先搞清它在哪一层；scope 用条目自己声明的。
  * @returns {{scope: string, item: object, taskId?: string}|null}
  */
-export function findInsightAnywhere({ store, globalStore } = {}, id) {
+export function findInsightAnywhere({ store, globalStore, taskVisible = null } = {}, id) {
   if (!id) return null
   if (globalStore && typeof globalStore.items === 'function') {
     const it = globalStore.items().find((i) => i && i.id === id)
@@ -719,6 +723,8 @@ export function findInsightAnywhere({ store, globalStore } = {}, id) {
   }
   const tasks = store && typeof store.getTasks === 'function' ? store.getTasks() || [] : []
   for (const t of tasks) {
+    // 任务级条目按任务可见性过滤：别队的私有记忆不能被一个 id 串到（改/删同一条路径）。
+    if (taskVisible && !taskVisible(t)) continue
     const it = (t.insights || []).find((i) => i && i.id === id)
     if (it) return { scope: it.scope || 'task', item: it, taskId: t.id }
   }
@@ -809,9 +815,10 @@ export function recordDeleted({ store, globalStore } = {}, entries = []) {
  * @param {object} o
  * @param {string} o.idOrQuery - 精确 id，或用于匹配的关键词
  * @param {number} [o.maxMatches] - 关键词命中上限；超过则**一条都不删**，只回报候选
+ * @param {(task: object) => boolean} [o.taskVisible] - 任务级条目的可见性过滤（团队隔离）；缺省不过滤
  * @returns {{ok: boolean, removed?: object[], matches?: object[], tooMany?: boolean, keptIn?: string[]}}
  */
-export function removeMemory({ store, globalStore, idOrQuery, maxMatches = 10 } = {}) {
+export function removeMemory({ store, globalStore, idOrQuery, maxMatches = 10, taskVisible = null } = {}) {
   const query = String(idOrQuery ?? '').trim()
   if (!query) return { ok: false, removed: [], matches: [] }
   const at = (home, item, taskId) => ({
@@ -824,6 +831,8 @@ export function removeMemory({ store, globalStore, idOrQuery, maxMatches = 10 } 
   for (const it of (store && typeof store.insightItems === 'function' ? store.insightItems() : []) || []) pools.project.push(at('project', it))
   for (const it of (globalStore && typeof globalStore.items === 'function' ? globalStore.items() : []) || []) pools.global.push(at('global', it))
   for (const t of (store && typeof store.getTasks === 'function' ? store.getTasks() : []) || []) {
+    // 别队的任务级条目不在删除候选里：按 id / 关键词都不能删到本会话看不见的任务。
+    if (taskVisible && !taskVisible(t)) continue
     for (const it of t.insights || []) pools.task.push(at('task', it, t.id))
   }
 
@@ -840,17 +849,14 @@ export function removeMemory({ store, globalStore, idOrQuery, maxMatches = 10 } 
 
   // 2) 关键词：查询侧覆盖率 ≥ 0.5（与旧经验层同判据）
   const matches = []
-  const textOf = (home, id) => {
-    if (home === 'project') return memoryText((store.insightItems() || []).find((x) => x.id === id))
-    if (home === 'global') return memoryText((globalStore.items() || []).find((x) => x.id === id))
-    for (const t of store.getTasks() || []) {
-      const it = (t.insights || []).find((x) => x.id === id)
-      if (it) return memoryText(it)
-    }
-    return ''
+  const textOf = (x) => {
+    if (x.home === 'project') return memoryText((store.insightItems() || []).find((it) => it.id === x.id))
+    if (x.home === 'global') return memoryText((globalStore.items() || []).find((it) => it.id === x.id))
+    const task = store.getTask(x.taskId)
+    return memoryText((task?.insights || []).find((it) => it.id === x.id))
   }
   for (const list of Object.values(pools)) {
-    for (const x of list) if (queryCoverage(query, textOf(x.home, x.id)) >= 0.5) matches.push(x)
+    for (const x of list) if (queryCoverage(query, textOf(x)) >= 0.5) matches.push(x)
   }
   if (matches.length > maxMatches) return { ok: false, tooMany: true, matches, removed: [] }
   const keptIn = removeEntries({ store, globalStore }, matches)
@@ -905,9 +911,10 @@ function removeEntries({ store, globalStore }, entries) {
  * global 走 globalStore。`raw.id` 给定时走**就地更新**（忽略 scope 路由：条目留在原 home，
  * 只覆盖显式给的字段，旧值进 `prev`）。`cosine` 给定时启用向量带：≥ autoMergeCos 且领先第二名
  * ≥ autoMergeMargin → 自动覆盖；≥ hintCos → 新建但回报近邻 id；都不给就是纯词法行为。
+ * `taskVisible(task)` 给定时，按 id 更新与跨任务去重只考虑可见任务（团队隔离）；缺省不过滤。
  * 返回 { ok, action, id, replaced, near, hint }。
  */
-export function saveInsight({ store, globalStore, raw, scope, taskId, cfg, source = 'agent', nowIso, cosine = null }) {
+export function saveInsight({ store, globalStore, raw, scope, taskId, cfg, source = 'agent', nowIso, cosine = null, taskVisible = null }) {
   if (!isRecord(raw)) return { ok: false, error: '内容必须是对象（不能是 null/数组/字符串）' }
   const cfg2 = cfg || cfgInsight({})
   const now = nowIso || new Date().toISOString()
@@ -916,7 +923,7 @@ export function saveInsight({ store, globalStore, raw, scope, taskId, cfg, sourc
     return { ok: false, error: `内容疑似包含密钥/token/私钥形态数据（字段: ${secretField}），已拒绝写入` }
   }
   if (raw && raw.id) {
-    const found = findInsightAnywhere({ store, globalStore }, raw.id)
+    const found = findInsightAnywhere({ store, globalStore, taskVisible }, raw.id)
     if (!found) return { ok: false, error: `找不到要更新的条目: ${raw.id}（可能已被删除/提升；用 query_memory 重新确认 id）` }
     const wasDraft = found.item.draft === true
     const replaced = applyUpdate(found.item, raw, now)
@@ -951,7 +958,7 @@ export function saveInsight({ store, globalStore, raw, scope, taskId, cfg, sourc
     // 归档任务 = 已停止续做：写进去的条目在 recall（visibleInsights）里永远不可见，
     // 必须让调用方先 select_task 解归档，而不是报“Saved”后石沉大海。
     if (task.archived) return { ok: false, error: `任务已归档: ${taskId}（先 select_task 解归档再写入）` }
-    return saveTaskInsight(store, globalStore, task, raw, cfg2, now, source, cosine)
+    return saveTaskInsight(store, globalStore, task, raw, cfg2, now, source, cosine, taskVisible)
   }
   return saveProjectInsight(store, globalStore, raw, cfg2, now, source, cosine)
 }
@@ -1016,7 +1023,7 @@ function buildHint(res, pruned, promoted) {
 
 // ---- scope = task ----
 
-function saveTaskInsight(store, globalStore, task, raw, cfg, now, source, cosine) {
+function saveTaskInsight(store, globalStore, task, raw, cfg, now, source, cosine, taskVisible = null) {
   // 反思产出是**待确认草稿**：只落在当前任务，绝不参与 project/global/跨任务的自动合并或
   // 自动提升，否则一条 LLM 生成的 draft 可以覆盖作者手写的 project 级知识。
   const draftOnly = raw.draft === true || source === 'reflect'
@@ -1061,14 +1068,15 @@ function saveTaskInsight(store, globalStore, task, raw, cfg, now, source, cosine
       }
     }
     // 3) 跨任务池去重（同一坑只留一份，sourceTaskIds 累积）。非草稿写入不得把正文并进 draft，
-    // 否则新知识永远停在待审状态。
-    const pool = allTaskInsights(store).filter((it) => it.draft !== true)
+    // 否则新知识永远停在待审状态。池子只收调用者可见的任务：跨队去重会让别队的私有条目
+    // 被这条写入改写（并在 hint 里回显它的 id），团队隔离在这里也要成立。
+    const pool = allTaskInsights(store, taskVisible).filter((it) => it.draft !== true)
     const poolNear = vectorNear(vectorText(base), pool, cosine)
     const poolTarget = autoMergeTarget(poolNear, cfg)
     if (poolTarget) {
       const { replaced } = mergeInto(poolTarget.item, base, cfg, now)
       store.markTasksDirty()
-      const holder = taskContaining(store, poolTarget.item.id)
+      const holder = taskContaining(store, poolTarget.item.id, taskVisible)
       if (holder) {
         const promoted = promoteAllTasksToProject(store, globalStore, cfg, now)
         return { ok: true, action: 'auto-merged', id: poolTarget.item.id, taskId: holder.id, scope: 'task', replaced, cos: Number(poolTarget.top1.toFixed(3)), hint: `相似度 ${poolTarget.top1.toFixed(3)}，已自动覆盖任务 ${holder.id} 的既有条目${replaced.length ? `（覆盖字段 ${replaced.join('/')}）` : ''}${promoted ? `；自动提升 project ${promoted} 条` : ''}` }
@@ -1077,7 +1085,7 @@ function saveTaskInsight(store, globalStore, task, raw, cfg, now, source, cosine
     const hit = findBestOverlapMatch(text, pool)
     if (hit && hit.score >= cfg.dedupOverlap) {
       const { replaced } = mergeInto(hit.item, base, cfg, now)
-      const holder = taskContaining(store, hit.item.id)
+      const holder = taskContaining(store, hit.item.id, taskVisible)
       if (holder) {
         store.markTasksDirty()
         const holderId = holder.id
