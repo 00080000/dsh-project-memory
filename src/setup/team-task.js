@@ -2,7 +2,7 @@
  * 宿主团队任务（`task-<n>`）→ 本地记忆任务键的唯一映射。
  *
  * 为什么需要这一层：任务级记忆（`save_lesson` 的 `scope: 'task'`）挂在 `tasks.json` 某条任务
- * 记录的 `insights[]` 上，只有**会话绑定到该任务**时，`save_lesson` / `recall` / 注入才看得见它；
+ * 记录的 `insights[]` 上，只有**会话绑定到该任务、或本次调用显式传 `task_id`** 时才看得见它；
  * 而绑定原本只认本地 `tsk_…` 任务。团队模式下 lead 与队友是两个会话，它们唯一的公共任务身份
  * 是宿主的团队任务板（`TeamTaskId` 形如 `task-<n>`）。不做映射，lead 写在任务上的经验队友就
  * 看不到，只能 promote 到 project —— 一个任务的经验被抬成全项目知识，作用域丢失。
@@ -12,7 +12,8 @@
  * 记录是**记忆挂载点**：镜像宿主的 status / owner / writeScopes（只做展示与提示），
  * 但不吸收某个成员的步骤/自维护时刻（那是单个 agent 的清单，见 taskbridge 的 todo/write 分支）；
  * 冲突告警由宿主的视图现算，不落盘（快照里没有它，存下来只会过期）。
- * 它也不进 taskbridge 的自动建档路径（子代理仍不建档，绑定只能由显式 `select_task` 建立）。
+ * 它也不进 taskbridge 的自动建档路径（子代理仍不建档；绑定只能由显式 `select_task` 建立，
+ * 而锚点另有"任务级 `save_lesson` 懒建"这一个入口）。
  */
 import { hash8 } from '../util/hash.js'
 
@@ -110,7 +111,7 @@ function teamFieldsOf(view) {
 /**
  * 把工具参数里的任务引用归一成本地记忆任务 id：本地 id 原样返回；宿主团队 id（`task-<n>`）
  * 如果已经有锚点，返回 `team:task-<n>`；没有锚点则原样返回，由调用方按"找不到"给出可执行的错误。
- * 只做映射，不创建锚点 —— 创建需要宿主视图，入口仍是 `select_task`。
+ * 只做映射，不创建锚点 —— 创建需要宿主视图，入口是 `select_task` 或任务级 `save_lesson`。
  * @param {object} store - 项目 store。
  * @param {unknown} taskId - 工具参数里的任务 id。
  * @param {string|null} teamId - 调用者所属团队树（`teamIdOf`）；团队 id 缺省时不做映射。
@@ -122,6 +123,21 @@ export function memoryTaskIdFor(store, taskId, teamId) {
   if (!isTeamTaskId(taskId) || !teamId) return taskId
   const anchor = teamMemoryTaskId(teamId, taskId)
   return store.getTask(anchor) ? anchor : taskId
+}
+
+/**
+ * 这条本地记录是不是**别的团队**的锚点。
+ *
+ * 团队锚点自带 `teamId`（团队树根会话 id）。显式传原始锚点 id（`team:<root>:task-<n>`，
+ * 也就是 `select_task` 回给模型的那个"记忆任务 id"）时，必须和调用者所在团队一致——
+ * 否则同一项目里两个团队的私有任务记忆会被一个猜到的 id 串读。本地任务（无 `teamId`）恒可见。
+ * @param {object} record - 本地任务记录（可能不是团队锚点）。
+ * @param {string|null} teamId - 调用者所属团队树；拿不到时团队锚点按不可见处理。
+ * @returns {boolean} true = 可以访问。
+ */
+export function teamAnchorVisible(record, teamId) {
+  if (!record || !record.teamId) return true
+  return teamId != null && record.teamId === teamId
 }
 
 /**

@@ -25,6 +25,9 @@ Query it before re-deriving; write to it only after something has been verified.
 - When resuming: call `list_tasks`, then `select_task` if one matches the current work. In a team,
   bind the host team task (`select_task task-<n>`) so the lead and teammates share its task-level
   memory (the returned memory task id starts with `team:`; use that id with the other tools).
+  Binding is still what drives automatic injection (task card + task-level memories), todo sync
+  and the default task scope; for one-off access, `query_memory` / `save_lesson` also accept
+  `task_id` (local id or host `task-<n>`) to reach the same task-level memory directly.
 
 ## Workflow
 
@@ -32,6 +35,8 @@ Query it before re-deriving; write to it only after something has been verified.
    - `query_memory` with `query` = what you actually need ("how are shards written", "why store
      scope", "where is X implemented").
    - `type`: `all` (default) / `doc` / `symbol` / `experience` / `insight` / `task`.
+   - `task_id` (optional): read one task's task-level memory by id — local `tsk_…` or host team
+     `task-<n>` — without binding the session.
    - Results carry ids and citations. Treat them as evidence: read the cited file when the answer
      matters.
 2. **Refresh the index if it looks empty or stale**
@@ -41,14 +46,17 @@ Query it before re-deriving; write to it only after something has been verified.
 3. **Write back what will still be true next session**
    - `save_lesson` — one insight. Give `kind` (`lesson` / `decision` / `procedure`), a one-line
      `title`, and the body: `pattern` + `fix`, or `choice` + `reason`, or `steps`.
-   - `remember problem solution` — shorthand for `kind: experience`.
+   - `remember problem solution` — shorthand for `kind: experience`; it always writes project
+     scope, so use `save_lesson` with `scope: 'task'` + `task_id` for task-level experience.
    - `files`: project-relative paths the conclusion is about.
    - Similar entries are merged or overwritten automatically; a near match returns its id instead
      of creating a duplicate.
    - `trigger.when`: when this should be recalled. `ops` (action), `writes` (file about to change),
      `intents` (words the human would use). `guard` only narrows; `prevents` records what breaks
      without it. Do **not** write a trigger you have not seen fire.
-   - `scope`: `task` (needs a bound task), `project` (default), `global` (rarely).
+   - `scope`: `task` (bound task, or pass `task_id` — a host `task-<n>` gets its memory anchor on
+     first task-scope write, no `select_task` needed), `project` (the default when there is no
+     bound task and no `task_id`), `global` (rarely).
 4. **Correct or delete**
    - Same `id` + new fields = in-place update (old value kept in `prev`).
    - `forget id_or_query` is a real delete, no undo. Prefer ids; keyword deletes refuse when too many

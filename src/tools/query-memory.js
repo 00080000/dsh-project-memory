@@ -12,6 +12,7 @@ import { createVectorRerank, vectorItemsFrom } from '../vector-index.js'
 import { resolveLinkedSymbols } from '../link.js'
 import { truncate } from '../util/text.js'
 import { stepContent, stepStatus } from '../util/task-view.js'
+import { isTeamTaskId, resolveTeamTask, teamAnchorVisible, teamIdOf, teamMemoryTaskId } from '../setup/team-task.js'
 import { cfgValue } from '../util/config.js'
 function toAbs(root, rel) {
   return path.isAbsolute(rel) ? rel : path.join(root, rel)
@@ -57,6 +58,56 @@ function previousLine(item) {
   return parts.length ? parts.join('; ').slice(0, 300) : ''
 }
 
+/**
+ * 显式 `task_id`（本地 id 或宿主 `task-<n>`）→ 本次召回可见的任务记录 id。
+ *
+ * 只读路径**不建锚点**：团队任务还没有锚点，说明还没有任何任务级记忆，给一行提示而不是报错，
+ * 其余层照常返回。团队 id 先过归属校验（未知 / 别的团队 / 软删按 `Task not found` 处理），
+ * 避免把不存在的任务当成空作用域、把拼错的 id 静默吞掉。
+ * @returns {{taskId: string|null, note: string} | {error: string}}
+ */
+function resolveTaskScope(store, rawId, exec) {
+  const id = String(rawId ?? '').trim()
+  if (!id) return { taskId: null, note: '' }
+  if (isTeamTaskId(id)) {
+    const teamId = teamIdOf(exec)
+    const anchor = teamId ? teamMemoryTaskId(teamId, id) : null
+    const record = anchor ? store.getTask(anchor) : null
+    // 锚点可能比宿主的删除事件活得久（team/task 只追加到 lead 会话）：有锚点时也回查一次，
+    // 宿主说 not-found（软删 / 换了团队）就别再读旧记忆。unavailable / no-caller 是离线降级，允许读。
+    const resolved = resolveTeamTask(exec, id)
+    if (!resolved.ok) {
+      // 宿主 RPC 失败不是"任务不存在"：分开报，模型才知道该重试而不是改写 id。
+      if (resolved.reason === 'error') return { error: `读取团队任务失败: ${resolved.error}` }
+      if (!record || resolved.reason === 'not-found') {
+        const why = resolved.reason === 'unavailable'
+          ? '当前宿主没有团队服务；团队任务只在安装了团队插件的会话里可查'
+          : resolved.reason === 'no-caller'
+            ? '这次调用没有 agent 上下文，无法解析团队任务'
+            : '团队任务不存在或不属于本团队'
+        return { error: `Task not found: ${id}（${why}）` }
+      }
+    }
+    if (!record) {
+      // 服务在、任务也在，但拿不到团队树就无法映射到锚点：不能说"还没有记忆"（那是在猜）。
+      if (!teamId) return { error: `Task not found: ${id}（无法确定所属团队树：subagents 服务不可用，团队任务无法按 id 读取）` }
+      return { taskId: null, note: `团队任务 ${id} 还没有任务级记忆（save_lesson 带 task_id 写入后才会有）` }
+    }
+    return record.archived
+      ? { taskId: null, note: `团队任务 ${id} 已归档：任务级记忆不参与召回` }
+      : { taskId: anchor, note: '' }
+  }
+  const record = store.getTask(id)
+  if (!record) return { error: `任务不存在: ${id}（list_tasks 查看全部）` }
+  // 原始锚点 id（team:<root>:task-<n>）也能被显式传进来：团队锚点只对本团队可见。
+  if (!teamAnchorVisible(record, teamIdOf(exec))) {
+    return { error: `Task not found: ${id}（团队任务不存在或不属于本团队）` }
+  }
+  return record.archived
+    ? { taskId: null, note: `任务已归档: ${id}（先 select_task 解归档再读）` }
+    : { taskId: id, note: '' }
+}
+
 export function queryMemoryTool(ctx, config) {
   return defineTool({
     name: 'query_memory',
@@ -75,6 +126,10 @@ export function queryMemoryTool(ctx, config) {
         type: 'string',
         enum: ['all', 'doc', 'symbol', 'experience', 'insight', 'task'],
         description: 'all|doc|symbol|experience|insight|task; default all',
+      },
+      task_id: {
+        type: 'string',
+        description: 'task id (local or host task-<n>); default: session-bound task',
       },
       limit: {
         type: 'number',
@@ -98,13 +153,26 @@ export function queryMemoryTool(ctx, config) {
       const type = args.type || 'all'
       const limit = Math.max(1, Math.min(Number(args.limit) || 8, 20))
 
+      // task 级 insight 的可见性：显式 task_id 优先，否则用会话绑定；global 级始终可见。
+      // 先校验 task_id 再决定要不要调 LLM 扩写查询 —— 拼错的 id 不该先花一次模型调用。
+      // 空白串等同没给：否则"显式覆盖绑定"会把任务级可见性静默清空。
+      const sessionId = exec?.agent?.session?.id
+      const boundTaskId = sessionId && typeof store.getBoundTaskId === 'function' ? store.getBoundTaskId(sessionId) : null
+      const explicitTaskId = typeof args.task_id === 'string' ? args.task_id.trim() : ''
+      // type='task' 列的是任务记录，task_id 选的是任务级记忆（insight/experience 层）；
+      // 两者同时出现时不能静默忽略 task_id —— 那会变成"能失败、不能生效"的死参数。
+      if (explicitTaskId && type === 'task') {
+        return 'task_id selects task-level memory (insight / experience layers); type:"task" lists task records. Use one or the other (list_tasks shows task records).'
+      }
+      const taskScope = explicitTaskId ? resolveTaskScope(store, explicitTaskId, exec) : { taskId: boundTaskId, note: '' }
+      if (taskScope.error) return taskScope.error
+      // 作用域提示只对查 task insight 的层有意义：doc/symbol 查询不该被"任务还没有记忆"占首行。
+      const taskNoteApplies = type === 'all' || type === 'insight' || type === 'experience'
+      const scopeNote = taskNoteApplies && taskScope.note ? `${taskScope.note}\n\n` : ''
+
       const queries = cfgValue(config, 'llmQueryExpansion')
         ? await expandQuery(ctx.llm, args.query, config.expansionCount, { route: resolveRoute(exec, config) })
         : [args.query]
-
-      // 会话绑定决定 task 级 insight 的可见性；global 级始终可见。
-      const sessionId = exec?.agent?.session?.id
-      const boundTaskId = sessionId && typeof store.getBoundTaskId === 'function' ? store.getBoundTaskId(sessionId) : null
       const globalStore = new GlobalStore(cfgInsight(config).globalFile || defaultGlobalFile()).load()
       const wantMemory = type === 'all' || type === 'doc' || type === 'symbol'
       /** 本根记忆层（doc/symbol）的命中数：0 且存在子索引时，末尾要指路。 */
@@ -124,7 +192,7 @@ export function queryMemoryTool(ctx, config) {
         store,
         globalStore,
         queries,
-        boundTaskId,
+        boundTaskId: taskScope.taskId,
         limit,
         rerank,
         layers: [
@@ -293,14 +361,16 @@ export function queryMemoryTool(ctx, config) {
               : '. Use pm_stats to see what the store contains.'
         const nestedNote = wantMemory && memHitCount === 0 ? nestedIndexNote(root, config) : ''
         return (
+          scopeNote +
           `No memory matches for "${args.query}" in ${root}. ${hint}\n` +
           `Store overview: ${overview.files} files indexed, ${overview.entries} entries, ${overview.experience} experience notes${tail}${nestedNote}`
         )
       }
       // 提示放在**最前**：`truncate()` 截的是尾部，而 insight/procedure 类条目单条就能到 600+
       // 字符，放末尾会被整段截掉（实测 8000 字符预算下必被截）。
-      const note = wantMemory && memHitCount === 0 ? nestedIndexNote(root, config).trimStart() + '\n\n' : ''
-      return truncate(note + lines.join('\n\n'), config.maxOutputChars)
+      // 保留旧的 no-doc-hit 前缀（含空 nestedNote 时的两个换行），避免旧调用输出被无谓改写。
+      const nestedNote = wantMemory && memHitCount === 0 ? nestedIndexNote(root, config).trimStart() + '\n\n' : ''
+      return truncate(scopeNote + nestedNote + lines.join('\n\n'), config.maxOutputChars)
     },
   })
 }
