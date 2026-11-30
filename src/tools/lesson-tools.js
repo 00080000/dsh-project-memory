@@ -17,8 +17,8 @@ export function lessonTool(config) {
   return defineTool({
     name: 'save_lesson',
     description:
-      'Save one insight (lesson / decision / procedure / experience). Similar entries are merged or overwritten '
-      + '(old value kept in prev); pass an existing id to update it in place. Details: project-memory skill.',
+      'Save one insight (lesson / decision / procedure / experience); pass an existing `id` to update '
+      + 'in place. Details: project-memory skill.',
     parameters: {
       id: { type: 'string', description: 'existing entry id (in-place update)' },
       title: { type: 'string', description: 'one-line title' },
@@ -37,20 +37,19 @@ export function lessonTool(config) {
             type: 'object',
             additionalProperties: false,
             properties: {
-              ops: { type: 'array', items: { type: 'string' }, description: 'file-write|file-delete|shell-run|git-commit|git-push|release|npm-publish|go-public|deploy|migrate|render-doc|index-doc|read-image|fetch-web|run-bench|query-memory' },
-              writes: { type: 'array', items: { type: 'string' }, description: 'project-relative paths; `*` wildcards are allowed' },
-              intents: { type: 'array', items: { type: 'string' }, description: 'intent words (CJK ≥2, latin ≥5)' },
+              ops: { type: 'array', items: { type: 'string' }, description: 'action names (see project-memory skill)' },
+              writes: { type: 'array', items: { type: 'string' }, description: 'project-relative paths; `*` wildcards allowed' },
+              intents: { type: 'array', items: { type: 'string' }, description: 'intent words (see project-memory skill)' },
             },
-            description: 'the only trigger surface: any of the three; without it the entry is retrieval-only.',
           },
           guard: {
             type: 'object',
             additionalProperties: false,
             properties: {
-              paths: { type: 'array', items: { type: 'string' }, description: 'write target must match one of them' },
+              paths: { type: 'array', items: { type: 'string' } },
               not_paths: { type: 'array', items: { type: 'string' } },
-              hosts: { type: 'array', items: { type: 'string' }, description: 'e.g. wsl' },
-              tags: { type: 'array', items: { type: 'string' }, description: 'profile tag intersection' },
+              hosts: { type: 'array', items: { type: 'string' } },
+              tags: { type: 'array', items: { type: 'string' } },
             },
             description: 'narrowing conditions: all must hold.',
           },
