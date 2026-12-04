@@ -561,11 +561,7 @@ export function walkDir(root, opts = {}) {
   // 否则父 store 会把子项目内容再存一份（实测 9075/9081 个文件是重复副本）。
   const nestedStoreName = opts.nestedStoreName || null
   // `roots.exclude` 是子树级前缀匹配：命中的目录整棵剪掉，命中的文件直接不收。
-  const policy = isCompiledRootPolicy(opts.policy)
-    ? opts.policy
-    : isCompiledRootPolicy(opts.config)
-      ? opts.config
-      : opts.config ? compileRootPolicy(opts.config) : null
+  const policy = resolveRootPolicy(opts.policy || opts.config)
   const out = []
   const skipped = []
   const unreadable = []
@@ -591,7 +587,7 @@ export function walkDir(root, opts = {}) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         if (ignoreNames.has(entry.name)) continue
-        if (policy && excludedEntryForAbs(full, policy)) continue
+        if (excludedEntryForAbs(full, policy)) continue
         if (nestedStoreName && hasOwnStore(full, nestedStoreName)) {
           skipped.push(full)
           continue
@@ -603,7 +599,7 @@ export function walkDir(root, opts = {}) {
         }
         stack.push([full, depth + 1])
       } else {
-        if (policy && excludedEntryForAbs(full, policy)) continue
+        if (excludedEntryForAbs(full, policy)) continue
         if (out.length >= maxFiles) {
           truncated = true
           capped = true
@@ -671,11 +667,7 @@ function nestedStoreDirsFor(root, rels, memoryDirName) {
  * @returns {{files: string[], truncated: boolean, capped: boolean, skipped: string[], unreadable: string[]}}
  */
 export function listProjectFiles(root, opts = {}) {
-  const policy = isCompiledRootPolicy(opts.policy)
-    ? opts.policy
-    : isCompiledRootPolicy(opts.config)
-      ? opts.config
-      : opts.config ? compileRootPolicy(opts.config) : null
+  const policy = resolveRootPolicy(opts.policy || opts.config)
   const listed = opts.gitAware === false ? null : gitListedFiles(root)
   const workTree = findGitWorkTree(root)
   if (listed === null) {
@@ -712,7 +704,7 @@ export function listProjectFiles(root, opts = {}) {
     const abs = path.join(root, rel)
     // 与 walkDir 同一判据：exclude 是子树级前缀。必须在 maxDepth 之前——被排除文件不该把
     // 扫描标成 truncated（否则本轮不清理"未见到的旧条目"）。
-    if (policy && excludedEntryForAbs(abs, policy)) continue
+    if (excludedEntryForAbs(abs, policy)) continue
     // 文件的“目录深度”是 segs.length - 1；walkDir 的 maxDepth 也按目录层数计，
     // 此前用 segs.length 会让 git 分支少收浅一层，并在同一棵树上报不同的 capped。
     if (segs.length - 1 > maxDepth) {
@@ -1241,9 +1233,25 @@ export function compileRootPolicy(config, opts = {}) {
   }
 }
 
-function policyFor(configOrPolicy, opts) {
-  if (isCompiledRootPolicy(configOrPolicy)) return configOrPolicy
-  return compileRootPolicy(configOrPolicy, opts)
+/**
+ * 把「插件 config / 已编译策略」归一成一份根策略 —— 全文件唯一的编译入口。
+ *
+ * 已编译策略直接复用：`compileRootPolicy()` 每次都要展开 `roots.*` 名单，遍历期热路径
+ * （`walkDir` / 根推导逐级向上）不该反复编译。
+ *
+ * `allowUnsafe` 是 `assertSafeRoot` 的旧兼容参数，对已编译策略也必须生效 —— 否则同一份策略
+ * 经由不同入口放行的目录不一致：根推导那条路径此前就忽略了 `allowUnsafe`，只因为没人同时传
+ * `policy` + `allowUnsafe` 才没被观测到。空配置返回空名单策略（`excludedEntryForAbs` 对它早退），
+ * 调用方不必再判 null。
+ *
+ * @param {object|null} [configOrPolicy] 插件 config，或 `compileRootPolicy()` 的返回值
+ * @param {{allowUnsafe?: boolean}} & object [opts] 其余字段原样传给 `compileRootPolicy`
+ * @returns {object} 策略对象
+ */
+function resolveRootPolicy(configOrPolicy, opts = {}) {
+  if (!isCompiledRootPolicy(configOrPolicy)) return compileRootPolicy(configOrPolicy, opts)
+  if (opts.allowUnsafe !== true || configOrPolicy.allowUnsafeRoots) return configOrPolicy
+  return { ...configOrPolicy, allowUnsafeRoots: true }
 }
 
 /**
@@ -1287,7 +1295,7 @@ function excludedEntryForAbs(abs, policy) {
  */
 export function excludedEntryForPath(filePath, configOrPolicy, opts) {
   if (typeof filePath !== 'string' || !filePath) return null
-  const policy = policyFor(configOrPolicy, opts)
+  const policy = resolveRootPolicy(configOrPolicy, opts)
   let abs
   try {
     abs = policy.pathApi.resolve(filePath)
@@ -1330,7 +1338,7 @@ function unsafeReason(abs, policy = {}) {
  * @param {object} [configOrPolicy] 插件 config，或 `compileRootPolicy()` 的返回值
  */
 export function rootRejection(root, configOrPolicy, opts) {
-  const policy = policyFor(configOrPolicy, opts)
+  const policy = resolveRootPolicy(configOrPolicy, opts)
   if (typeof root !== 'string' || !root) {
     return { kind: 'invalid', field: null, entry: null, reason: 'not a usable directory path' }
   }
@@ -1437,9 +1445,7 @@ export class UnsafeRootError extends Error {
  * 绝不会越过 `roots.deny` / `roots.exclude`。
  */
 export function assertSafeRoot(root, { requested = root, allowUnsafe = false, config } = {}) {
-  const policy = isCompiledRootPolicy(config)
-    ? (allowUnsafe && !config.allowUnsafeRoots ? { ...config, allowUnsafeRoots: true } : config)
-    : compileRootPolicy(config, { allowUnsafe })
+  const policy = resolveRootPolicy(config, { allowUnsafe })
   const rejection = rootRejection(root, policy)
   if (!rejection) return root
   throw new UnsafeRootError(root, requested, { rejection })
@@ -1577,16 +1583,13 @@ function nearestRootByMarkers(absPath, vcsMarkers, projectMarkers, isUnsafe) {
  *
  * @param {string} filePath 目标文件（也接受目录内探针文件路径）
  * @param {{ extraRoots?: Iterable<string>, sessionRoot?: string|null, isUnsafe?: (dir: string) => boolean,
- *   config?: object, policy?: object }} [opts] `extraRoots` 显式登记的根；`sessionRoot` 作为**最后**一级推定。
+ *   config?: object, policy?: object, allowUnsafe?: boolean }} [opts] `extraRoots` 显式登记的根；
+ *   `sessionRoot` 作为**最后**一级推定；`policy`（`compileRootPolicy()` 的产物）优先于 `config`。
  * @returns {{root: string|null, source: 'extra'|'vcs'|'project'|'session'|null}}
  */
 export function findProjectRootWithSource(filePath, opts = {}) {
   if (typeof filePath !== 'string' || !filePath) return { root: null, source: null }
-  const policy = isCompiledRootPolicy(opts.policy)
-    ? opts.policy
-    : isCompiledRootPolicy(opts.config)
-      ? opts.config
-      : compileRootPolicy(opts.config, { allowUnsafe: opts.allowUnsafe === true })
+  const policy = resolveRootPolicy(opts.policy || opts.config, { allowUnsafe: opts.allowUnsafe === true })
   const isUnsafe = typeof opts.isUnsafe === 'function'
     ? opts.isUnsafe
     : (dir) => rootRejection(dir, policy) !== null
@@ -1615,7 +1618,7 @@ export function findProjectRootWithSource(filePath, opts = {}) {
  * 项目根推导：只要根，语义与 `findProjectRootWithSource` 完全一致。
  * @param {string} filePath 目标文件（也接受目录内探针文件路径）
  * @param {{ extraRoots?: Iterable<string>, sessionRoot?: string|null, isUnsafe?: (dir: string) => boolean,
- *   config?: object, policy?: object }} [opts]
+ *   config?: object, policy?: object, allowUnsafe?: boolean }} [opts]
  * @returns {string|null}
  */
 export function findProjectRoot(filePath, opts = {}) {

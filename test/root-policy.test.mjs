@@ -13,10 +13,12 @@ import {
   assertSafeRoot,
   compileRootPolicy,
   excludedEntryForPath,
+  findProjectRootWithSource,
   isUnsafeRoot,
   listProjectFiles,
   resolveSafeIndexRoot,
   rootRejection,
+  walkDir,
 } from '../src/util/fs.js'
 import { indexRepository } from '../src/tools/index-repo.js'
 import { indexDocTool } from '../src/tools/index-doc.js'
@@ -342,6 +344,58 @@ console.log('\n== restorePersisted removes denied and excluded roots ==')
     'watch.json is self-healed on startup',
     after.watchlist.includes(project) && !after.watchlist.includes(denied) && !after.watchlist.includes(excluded),
   )
+}
+
+console.log('\n== a compiled policy is accepted by every entry point but does not change precedence ==')
+{
+  const project = tempProject('pm-policy-compiled-')
+  const secret = path.join(project, 'private')
+  mkdirSync(secret, { recursive: true })
+  writeFileSync(path.join(project, 'open.js'), 'export function open() {}\n')
+  writeFileSync(path.join(secret, 'secret.js'), 'export function secret() {}\n')
+
+  // `policy` 是 `compileRootPolicy()` 的产物：各入口直接复用，不再回头编译 config。
+  // 这段归一此前在 walkDir / listProjectFiles / 根推导各抄一份，根推导那份还忽略了 allowUnsafe。
+  const policy = compileRootPolicy({ roots: { exclude: [secret] } })
+  const rels = (files) => files.map((f) => path.relative(project, f).split(path.sep).join('/'))
+  const listed = rels(listProjectFiles(project, { maxFiles: 100, maxDepth: 10, policy, gitAware: false, config: CONFIG }).files)
+  check(
+    'listProjectFiles: the compiled policy wins over config',
+    !listed.some((rel) => rel.startsWith('private/')) && listed.includes('open.js'),
+  )
+  const walked = rels(walkDir(project, { policy, maxFiles: 100, maxDepth: 10 }).files)
+  check(
+    'walkDir: the compiled policy prunes the excluded subtree',
+    !walked.some((rel) => rel.startsWith('private/')) && walked.includes('open.js'),
+  )
+
+  // 内置根（这里是共享临时目录）只有 allowUnsafe 能放开，且与 assertSafeRoot 同口径；
+  // deny / exclude 仍然优先，allowUnsafe 不会越过它们。
+  const probe = path.join(TMP, 'pm-policy-probe.txt')
+  const plain = compileRootPolicy({})
+  check(
+    'root derivation: a compiled policy + allowUnsafe releases a built-in root',
+    findProjectRootWithSource(probe, { sessionRoot: TMP, policy: plain, allowUnsafe: true }).root === TMP,
+  )
+  check(
+    'root derivation: without allowUnsafe the built-in root is still refused',
+    findProjectRootWithSource(probe, { sessionRoot: TMP, policy: plain }).root === null,
+  )
+  check(
+    'root derivation: allowUnsafe does not override roots.exclude',
+    findProjectRootWithSource(probe, {
+      sessionRoot: TMP,
+      policy: compileRootPolicy({ roots: { exclude: [TMP] } }),
+      allowUnsafe: true,
+    }).root === null,
+  )
+  let denied = null
+  try {
+    assertSafeRoot(TMP, { config: compileRootPolicy({ roots: { deny: [TMP] } }), allowUnsafe: true })
+  } catch (err) {
+    denied = err
+  }
+  check('assertSafeRoot: allowUnsafe does not override roots.deny', denied?.code === 'deny')
 }
 
 console.log(`\n${failed === 0 ? 'ALL CHECKS PASSED' : `${failed} CHECKS FAILED`} (${passed} passed)`)
