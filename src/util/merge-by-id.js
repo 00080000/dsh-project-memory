@@ -54,3 +54,32 @@ export function mergeById({ diskItems, localItems, deletedIds = NONE, createdIds
   for (const id of deleted) byId.delete(id)
   return [...byId.values()]
 }
+
+/**
+ * 维护「本进程相对上次落盘基线」的 id 变更集，供 {@link mergeById} 的 `deletedIds` / `createdIds`。
+ *
+ * 规则：基线里有、现在没有 → 进墓碑；现在有、基线里没有 → 进新建集；仍在的 id 从墓碑里撤回
+ * （删了又加回来不算删除，否则合并会把这条记忆抹掉）。
+ *
+ * 这套 bookkeeping 原先在 project store 的 `replaceInsightItems` / `_mergeAuxFromDisk` 与
+ * global store 的 `commit` 里各抄一份，落盘前那份只补了墓碑、少了新建分支。新建分支只在
+ * 「条目在磁盘上缺失」时决定补写还是当对方删了；少记一次的代价是该条新记忆在落盘时被
+ * 静默丢掉。三处现在共用这一份，`created` 传 null 表示调用方只维护墓碑。
+ *
+ * 入参是调用方跨多次 save 长期持有的 Set，所以这里就地更新；id 由调用方先用 `.filter(Boolean)`
+ * 收敛过（空 id 写进墓碑只会白白占一个键），这里不再逐条判类型。非 Set 的 iterable 会被
+ * 拷成 Set（测试与旧调用方便利），不改入参。
+ * @param {Iterable<string>} baseIds - 上次成功落盘时的 id 集合
+ * @param {Iterable<string>} currentIds - 当前内存里的 id 集合
+ * @param {{ deleted: Set<string>, created?: Set<string>|null }} sets - 要就地更新的墓碑/新建集合
+ * @returns {void}
+ */
+export function trackIdChanges(baseIds, currentIds, { deleted, created = null }) {
+  const base = baseIds instanceof Set ? baseIds : new Set(baseIds || [])
+  const current = currentIds instanceof Set ? currentIds : new Set(currentIds || [])
+  for (const id of base) if (!current.has(id)) deleted.add(id)
+  for (const id of current) {
+    deleted.delete(id)
+    if (created !== null && !base.has(id)) created.add(id)
+  }
+}

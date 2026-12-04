@@ -7,7 +7,7 @@ import { debugPersistence } from './util/persist.js'
 import { trackDirty, untrackDirty } from './util/flush.js'
 import { backfillDerivedTriggers } from './readiness.js'
 import { isRecord, isoMs, newerIso } from './util/value.js'
-import { mergeById } from './util/merge-by-id.js'
+import { mergeById, trackIdChanges } from './util/merge-by-id.js'
 
 const FORMAT_FILE = 'format.json'
 const INDEX_FILE = 'index.json'
@@ -969,11 +969,10 @@ export class ProjectMemoryStore {
   replaceInsightItems(items) {
     const next = new Set((items || []).map((it) => it?.id).filter(Boolean))
     // 与上次落盘的基线比，而不是与当前数组比：调用方经常先原地 splice 再调用这里。
-    for (const id of this._baseInsightIds) if (!next.has(id)) this._deletedInsightIds.add(id)
-    for (const id of next) {
-      this._deletedInsightIds.delete(id)
-      if (!this._baseInsightIds.has(id)) this._createdInsightIds.add(id)
-    }
+    trackIdChanges(this._baseInsightIds, next, {
+      deleted: this._deletedInsightIds,
+      created: this._createdInsightIds,
+    })
     this.insights.items = items
     this._baseInsightIds = next
     this._dirtyInsights = true
@@ -1638,9 +1637,13 @@ export class ProjectMemoryStore {
     const before = this._readErrors.size
     if (this._dirtyInsights) {
       // 先按“上次落盘基线”记墓碑：prune/applyDecay 等原地 splice 不经过 replaceInsightItems。
+      // created 也一起补记：正常路径上 replaceInsightItems 已经把新 id 记过，这里是幂等的；
+      // 少这一分支时，将来若有“直接 splice 新增”的写法，新条目会在落盘时被当成对端删除而丢掉。
       const current = new Set(this.insights.items.map((it) => it?.id).filter(Boolean))
-      for (const id of this._baseInsightIds) if (!current.has(id)) this._deletedInsightIds.add(id)
-      for (const id of current) this._deletedInsightIds.delete(id)
+      trackIdChanges(this._baseInsightIds, current, {
+        deleted: this._deletedInsightIds,
+        created: this._createdInsightIds,
+      })
       const disk = this._loadJson(path.join(this.dir, INSIGHTS_FILE), null)
       const merged = mergeById({
         diskItems: isRecord(disk) && Array.isArray(disk.items) ? disk.items : null,

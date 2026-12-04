@@ -8,7 +8,7 @@
 //   - 墓碑                 → 无论磁盘有没有，一律不写回；
 //   - 脏数据（null/数组/无 id）两边都跳过，不因为一次合并被写进磁盘，也不让合并抛错。
 import assert from 'node:assert/strict'
-import { mergeById } from '../src/util/merge-by-id.js'
+import { mergeById, trackIdChanges } from '../src/util/merge-by-id.js'
 
 let passed = 0
 const ok = (name) => { passed++; console.log('  ok', name) }
@@ -119,6 +119,63 @@ const ids = (list) => list.map((it) => it.id)
   assert.deepEqual(ids(local), ['b'])
   assert.deepEqual(mergeById({ diskItems: [] }), [], 'localItems 缺失按空处理')
   ok('纯函数：不改入参；缺失集合/数组有默认值')
+}
+
+// ---- 9. trackIdChanges：墓碑/新建集只做「相对上次落盘基线」的增量 ----
+{
+  // 9a. 基线里没有的 id 进 created；仍在的 id 不产生任何变更（幂等）。
+  const created = new Set()
+  const deleted = new Set()
+  trackIdChanges(new Set(['a', 'b']), new Set(['a', 'b', 'new']), { deleted, created })
+  assert.deepEqual([...created], ['new'])
+  assert.equal(deleted.size, 0)
+  trackIdChanges(new Set(['a', 'b']), new Set(['a', 'b', 'new']), { deleted, created })
+  assert.deepEqual([...created], ['new'], '同一份基线重复跑不会重复记账')
+  ok('trackIdChanges：新 id 进 created，重复调用幂等')
+
+  // 9b. 删掉的进墓碑；删了又加回来必须从墓碑撤回，否则合并会把这条记忆抹掉。
+  const revived = new Set()
+  trackIdChanges(new Set(['a', 'b']), new Set(['a']), { deleted: revived })
+  assert.deepEqual([...revived], ['b'])
+  trackIdChanges(new Set(['a', 'b']), new Set(['a', 'b']), { deleted: revived })
+  assert.equal(revived.size, 0, '重新出现的 id 必须从现在墓碑里撤回')
+  ok('trackIdChanges：删除进墓碑，重新出现则撤回')
+
+  // 9c. created 省略/传 null 时只维护墓碑（落盘前那道保险只需要墓碑）。
+  const tombstones = new Set(['old-tombstone'])
+  trackIdChanges(new Set(['a', 'b']), new Set(['a', 'c']), { deleted: tombstones })
+  assert.deepEqual([...tombstones], ['old-tombstone', 'b'], '更早基线留下的墓碑不能被这次调用清掉')
+  trackIdChanges(new Set(['a']), new Set(['a']), { deleted: tombstones, created: null })
+  assert.deepEqual([...tombstones], ['old-tombstone', 'b'])
+  ok('trackIdChanges：created 可省略；无关墓碑保持原样')
+
+  // 9d. 非 Set 入参（数组 / undefined）按只读迭代物处理，不改入参。
+  const baseArray = ['a']
+  const fromArray = new Set()
+  const createdArray = new Set()
+  trackIdChanges(baseArray, ['a', 'z'], { deleted: fromArray, created: createdArray })
+  assert.deepEqual([...createdArray], ['z'])
+  assert.deepEqual([...fromArray], [])
+  assert.deepEqual(baseArray, ['a'], '入参数组不能改')
+  trackIdChanges(undefined, ['q'], { deleted: fromArray, created: createdArray })
+  assert.deepEqual([...fromArray], [], '缺基线时新出现的 id 不是删除，不能进墓碑')
+  assert.ok(createdArray.has('q'), '缺基线时全部按“新建”算')
+  ok('trackIdChanges：接受数组/缺省入参且不改入参')
+
+  // 9e. 空 current：基线里的 id 全部进墓碑（整库清空的形状）。
+  const wiped = new Set()
+  trackIdChanges(new Set(['a', 'b']), new Set(), { deleted: wiped })
+  assert.deepEqual([...wiped], ['a', 'b'])
+  ok('trackIdChanges：current 为空 → 基线 id 全部进墓碑')
+
+  // 9f. 集成：记下的 created 决定落盘时补写；不记时会被当成“对端删了”。
+  const freshCreated = new Set()
+  trackIdChanges(new Set(), new Set(['fresh']), { deleted: new Set(), created: freshCreated })
+  const merged = mergeById({ diskItems: [], localItems: [{ id: 'fresh' }], createdIds: freshCreated })
+  assert.deepEqual(ids(merged), ['fresh'], 'trackIdChanges 记下的新 id 让 mergeById 补写')
+  const dropped = mergeById({ diskItems: [], localItems: [{ id: 'fresh' }] })
+  assert.deepEqual(ids(dropped), [], '没有 created 时同一条会被当成对端删除——这就是补记 created 的意义')
+  ok('trackIdChanges 与 mergeById 联动：created 决定“补写”还是“丢弃”')
 }
 
 console.log(`\nmerge-by-id: ${passed} 项通过`)

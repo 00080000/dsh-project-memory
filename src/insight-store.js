@@ -14,7 +14,7 @@ import { backfillDerivedTriggers, deriveTrigger } from './readiness.js'
 import { vectorText } from './vector-index.js'
 import { tokenize } from './util/search.js'
 import { isRecord, isoMs } from './util/value.js'
-import { mergeById } from './util/merge-by-id.js'
+import { mergeById, trackIdChanges } from './util/merge-by-id.js'
 import { UNTITLED_TITLE, pruneKindFields, titleOf } from './util/insight-fields.js'
 
 export const INSIGHT_KINDS = ['lesson', 'decision', 'procedure', 'experience']
@@ -652,11 +652,10 @@ export class GlobalStore {
     if (!this._dirty && res === undefined) return res
     // 本进程从基线里删掉的 id（removeMemory 直接 splice，没有单独的删除 API）。
     const current = new Set(this.doc.items.map((it) => it?.id).filter(Boolean))
-    for (const id of this._baseIds) if (!current.has(id)) this._deletedIds.add(id)
-    for (const id of current) {
-      this._deletedIds.delete(id)
-      if (!this._baseIds.has(id)) this._createdIds.add(id)
-    }
+    trackIdChanges(this._baseIds, current, {
+      deleted: this._deletedIds,
+      created: this._createdIds,
+    })
     const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000
     const release = acquireDirLock(path.dirname(this.file), { timeoutMs })
     if (!release) {
