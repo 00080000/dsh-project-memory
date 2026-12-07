@@ -38,6 +38,12 @@ function forgetVectorsForDeleted({ store, gs, home, ids }) {
  */
 export const INSIGHT_PAGE_MAX = 200
 
+/**
+ * 摘要里「非标题正文」的统一判据：空值不暴露；与标题相同的镜像值也不暴露——那是标题，不是正文
+ * （新建条目会把标题镜像进 pattern / problem / choice，不过滤就会把标题当正文回填进编辑表单）。
+ */
+const nonTitleBody = (value, title) => (value && value !== title ? value : undefined)
+
 function insSummary(ins, extra = {}) {
   const s = ins || {}
   return {
@@ -46,12 +52,12 @@ function insSummary(ins, extra = {}) {
     scope: s.scope || 'project',
     title: s.title || '',
     // 摘要按 kind 暴露“非标题正文”，编辑表单据此精确预填（不再用单一 body 猜）
-    fix: s.fix && s.fix !== s.title ? s.fix : undefined,
-    solution: s.solution && s.solution !== s.title ? s.solution : undefined,
-    reason: s.reason && s.reason !== s.title ? s.reason : undefined,
-    pattern: s.pattern && s.pattern !== s.title ? s.pattern : undefined,
-    problem: s.problem && s.problem !== s.title ? s.problem : undefined,
-    choice: s.choice && s.choice !== s.title ? s.choice : undefined,
+    fix: nonTitleBody(s.fix, s.title),
+    solution: nonTitleBody(s.solution, s.title),
+    reason: nonTitleBody(s.reason, s.title),
+    pattern: nonTitleBody(s.pattern, s.title),
+    problem: nonTitleBody(s.problem, s.title),
+    choice: nonTitleBody(s.choice, s.title),
     body: (() => {
       if (s.kind === 'procedure' && Array.isArray(s.steps) && s.steps.length) {
         return `步骤 ${s.steps.length} 条：${String(s.steps[0]).slice(0, 80)}`

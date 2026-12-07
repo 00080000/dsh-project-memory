@@ -237,6 +237,13 @@ function lockIsStale(state, { staleMs, hardLimit, maxHoldMs = 0 }) {
 }
 
 /**
+ * 落盘锁竞争后的有限次重试间隔（两个 store 共用一份）：累计 20.6s，必须盖过 `acquireDirLock()`
+ * 的 `staleMs` 默认值 10s——跨机残留锁要等它过期才可能被回收，表比它短就会在锁还在时用尽次数。
+ * 单次重试的等锁上限另算 2s，所以真实覆盖窗口是 20.6s + 5×2s。
+ */
+export const LOCK_RETRY_DELAYS = Object.freeze([100, 500, 2000, 6000, 12000])
+
+/**
  * 目录级写锁（跨进程）：`.write.lock` 内容 `{pid, host, token, at}`，**释放要校验 token**，
  * 绝不 unlink 别人的锁；拿不到锁返回 null（调用方必须把这次写当成失败，而不是"等会儿会写"）。
  * `ensureDir: false` 只跳过预防性 mkdir（9p/NTFS ~4ms），ENOENT 时仍补建重试一次，否则外部删除会变成永久写失败。
@@ -671,11 +678,12 @@ export function listProjectFiles(root, opts = {}) {
   const listed = opts.gitAware === false ? null : gitListedFiles(root)
   const workTree = findGitWorkTree(root)
   if (listed === null) {
-    if (workTree) {
+    // `gitAware: false` 是调用方**要求**走 walk（测试 / 非 git 语义），不是 git 失败：两者后果相同
+    // （本轮不应用 .gitignore，按 truncated 抑制清理），但只有真失败才该刷告警。
+    if (workTree && opts.gitAware !== false) {
       warnGitListing(root, `${root}: git could not list the work tree (${workTree}); .gitignore is not applied this pass and deletions are suppressed`)
-      return { ...walkDir(root, opts), truncated: true }
     }
-    return walkDir(root, opts)
+    return workTree ? { ...walkDir(root, opts), truncated: true } : walkDir(root, opts)
   }
   // 祖先仓的 .gitignore 可能把整棵子树全忽略：空清单不等于“文件都被删了”，不能触发 unseen 清理。
   if (listed.length === 0 && workTree && path.resolve(workTree) !== path.resolve(root) && opts.maxFiles !== 0) {

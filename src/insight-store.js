@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { normalizedTokenOverlap, findBestOverlapMatch, insightMatchText } from './similarity.js'
-import { acquireDirLock, readJsonFile, storeKey, writeJsonAtomic } from './util/fs.js'
+import { LOCK_RETRY_DELAYS, acquireDirLock, readJsonFile, storeKey, writeJsonAtomic } from './util/fs.js'
 import { debugPersistence } from './util/persist.js'
 import { trackDirty, untrackDirty } from './util/flush.js'
 import { backfillDerivedTriggers, deriveTrigger } from './readiness.js'
@@ -620,7 +620,7 @@ export class GlobalStore {
 
   /** 锁竞争失败后的有限次延迟重试：没有重试就会永久丢这次写入。 */
   _scheduleRetry() {
-    const delays = [100, 500, 2000, 6000, 12000]
+    const delays = LOCK_RETRY_DELAYS
     if (this._retryTimer || this._retryAttempts >= delays.length) return
     const delay = delays[this._retryAttempts++]
     this._retryTimer = setTimeout(() => {

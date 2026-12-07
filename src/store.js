@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { tokenizeRaw, makeSearchText } from './util/search.js'
-import { acquireDirLock, ensureSelfIgnoreDir, readJsonFile, storeKey, unlinkWithRetry, writeJsonAtomic } from './util/fs.js'
+import { LOCK_RETRY_DELAYS, acquireDirLock, ensureSelfIgnoreDir, readJsonFile, storeKey, unlinkWithRetry, writeJsonAtomic } from './util/fs.js'
 import { debugPersistence } from './util/persist.js'
 import { trackDirty, untrackDirty } from './util/flush.js'
 import { backfillDerivedTriggers } from './readiness.js'
@@ -1607,8 +1607,8 @@ export class ProjectMemoryStore {
 
   /** 锁竞争后的有限次延迟重试；失败仍保持脏状态，下一次写继续尝试。 */
   _scheduleSaveRetry() {
-    // 重试总时长必须超过 staleMs=10s（同机崩溃锁由 pid 判活立即回收，这里只兜跨机 stale 锁）。
-    const delays = [100, 500, 2000, 6000, 12000]
+    // 间隔表与 staleMs 的耦合见 `LOCK_RETRY_DELAYS`（同机崩溃锁由 pid 判活立即回收，这里只兜跨机 stale 锁）。
+    const delays = LOCK_RETRY_DELAYS
     if (this._saveRetryTimer || this._saveRetryAttempts >= delays.length) return
     const delay = delays[this._saveRetryAttempts++]
     this._saveRetryTimer = setTimeout(() => {

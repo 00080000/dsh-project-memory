@@ -65,6 +65,27 @@ function fixture() {
   ok('list 摘要：lesson→fix / experience→solution / 未知 kind→body')
 }
 
+// --- 1c. list 摘要暴露每个「非标题正文」字段（面板跨 kind 编辑靠它预填），但藏掉标题镜像 ---
+{
+  const { store, gs } = fixture()
+  const now = new Date().toISOString()
+  store.replaceInsightItems([
+    {
+      id: 'ins_fields', kind: 'lesson', scope: 'project', title: '标题',
+      pattern: '标题', fix: '修法', solution: '解法', reason: '理由', problem: '问题', choice: '选择',
+      createdAt: now, updatedAt: now,
+    },
+  ])
+  const row = listInsights(store, gs, 'project').items[0]
+  assert.equal(row.fix, '修法')
+  assert.equal(row.solution, '解法')
+  assert.equal(row.reason, '理由')
+  assert.equal(row.problem, '问题')
+  assert.equal(row.choice, '选择')
+  assert.equal(row.pattern, undefined, '与标题相同的 pattern 是标题镜像，不能当正文回填')
+  ok('list 摘要：非标题正文字段全暴露，标题镜像藏掉')
+}
+
 // --- 2. confirm 草稿 ---
 {
   const { store, gs } = fixture()

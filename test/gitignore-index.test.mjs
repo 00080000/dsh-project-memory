@@ -51,6 +51,25 @@ const plainRels = listProjectFiles(plainRoot, { maxFiles: 100, maxDepth: 10, git
 assert.deepEqual(plainRels, ['visible.md'], 'walk fallback applies the same hidden filter')
 console.log('  ok walk fallback skips hidden paths too')
 
+// `gitAware: false` 是调用方**要求**走 walk，不是 git 失败：在 git 仓库里也不该打印
+// "git could not list the work tree"——那条告警只属于真的读不到清单（否则每次强制走 walk 都误报）。
+const forcedErrors = []
+const originalError = console.error
+console.error = (line) => forcedErrors.push(String(line))
+let forcedRels
+try {
+  forcedRels = listProjectFiles(root, { maxFiles: 100, maxDepth: 10, gitAware: false })
+    .files.map((f) => path.relative(root, f).split(path.sep).join('/'))
+} finally {
+  console.error = originalError
+}
+assert.ok(forcedRels.includes('internal-notes.md'), 'the forced walk must not apply .gitignore')
+assert.ok(
+  !forcedErrors.some((line) => line.includes('git could not list the work tree')),
+  'a forced walk is not a git failure and must not warn',
+)
+console.log('  ok a forced walk does not report a git failure')
+
 const config = { memoryDir: '.dsh-project-memory', maxScanFiles: 100, maxScanDepth: 10, enableTypeScript: false }
 await indexRepository({}, config, root)
 const store = new ProjectMemoryStore(path.join(root, '.dsh-project-memory')).load()
@@ -58,4 +77,4 @@ const indexed = Object.keys(store.files)
 assert.ok(indexed.includes('src/a.js'))
 assert.ok(!indexed.some((rel) => rel.startsWith('lib/') || rel === 'internal-notes.md'))
 console.log('  ok index_repo skips ignored files')
-console.log('ALL CHECKS PASSED (3 passed)')
+console.log('ALL CHECKS PASSED (4 passed)')
