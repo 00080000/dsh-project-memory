@@ -53,8 +53,17 @@ export function stepProgress(task) {
   return { done, total: steps.length }
 }
 
-/** 一条任务的"最近活跃"时刻（毫秒）：与展示的 timeAgo 同口径，非法时间按 0。 */
-function recencyMs(task) {
+/**
+ * 一条任务的"最近活跃"时刻（毫秒）：与展示的 timeAgo 同口径，非法时间按 0。
+ *
+ * 逐字段兜底（`lastActiveAt` → `updatedAt` → `createdAt`）是刻意的：某个字段被手改成脏值
+ * （`"unknown"`）时**不占位**，退到下一个可解析的值。`store.pruneTasks()` 的归档裁剪与
+ * 空团队锚点回收也读这一份——原先各抄了一份 `new Date(x || y || z || 0).getTime()`，
+ * 脏字段会变成 NaN 让排序顺序未定义，与面板展示的先后对不上。
+ * @param {{lastActiveAt?: unknown, updatedAt?: unknown, createdAt?: unknown}} task
+ * @returns {number} 毫秒时间戳；全部缺失/非法时为 0。
+ */
+export function recencyMs(task) {
   return isoMs(task?.lastActiveAt) || isoMs(task?.updatedAt) || isoMs(task?.createdAt)
 }
 

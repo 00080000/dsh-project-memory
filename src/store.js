@@ -8,6 +8,7 @@ import { trackDirty, untrackDirty } from './util/flush.js'
 import { backfillDerivedTriggers } from './readiness.js'
 import { isRecord, isoMs, newerIso } from './util/value.js'
 import { mergeById, trackIdChanges } from './util/merge-by-id.js'
+import { recencyMs } from './util/task-view.js'
 
 const FORMAT_FILE = 'format.json'
 const INDEX_FILE = 'index.json'
@@ -2010,9 +2011,10 @@ export class ProjectMemoryStore {
     // 否则"按 id 直读、从不绑定"的锚点会在任务一多时静默失效，把绑定要求从后门放回来。
     // 空壳锚点另有过期回收（_pruneStaleTeamAnchors），不靠容量兜底。
     const nonArchived = this.tasks.filter((t) => !t.archived && !bound.has(t.id) && !t.teamTaskId)
-    const ts = (t) => new Date(t.lastActiveAt || t.updatedAt || t.createdAt || 0).getTime()
+    // 与面板/`/tasks`/`list_tasks` 的排序、废弃锚点回收同一口径（见 `recencyMs`）：
+    // 脏时间戳不再经 `new Date()` 变成 NaN 把 sort 顺序弄成未定义。
     const toArchive = nonArchived.length > maxTasks
-      ? [...nonArchived].sort((a, b) => ts(a) - ts(b)).slice(0, nonArchived.length - maxTasks)
+      ? [...nonArchived].sort((a, b) => recencyMs(a) - recencyMs(b)).slice(0, nonArchived.length - maxTasks)
       : []
     for (const task of toArchive) {
       task.archived = true
@@ -2036,7 +2038,7 @@ export class ProjectMemoryStore {
    */
   _pruneStaleTeamAnchors(bound) {
     const now = Date.now()
-    const stale = (t) => now - new Date(t.lastActiveAt || t.updatedAt || t.createdAt || 0).getTime() > STALE_TEAM_ANCHOR_MS
+    const stale = (t) => now - recencyMs(t) > STALE_TEAM_ANCHOR_MS
     let added = 0
     for (const t of this.tasks) {
       if (!t.teamTaskId || bound.has(t.id) || !stale(t)) continue
