@@ -1728,7 +1728,7 @@ git 会读取工作区里任意目录下的 `.gitignore`，`*` 连这个文件�
 ### Docs (README realigned with shipped behaviour)
 
 - **README 与实现对齐**：修正客户端契约版本、任务标题规则、写入版本语义与 `blindSpots` 说明，中英文口径统一。
-- **设计取舍改正**：subagent 不建任务标为 §11 非目标；§6 改为「面向模型：agent 写入，无人工审批队列」。
+- **设计取舍改正**：subagent 不建任务标为「非目标」；设计一节改为「面向模型：agent 写入，无人工审批队列」。
 
 ### Fixed (console noise: watching the temp dir, PDF warnings, repeat failure logs)
 

@@ -1,6 +1,6 @@
 // 团队任务作记忆作用域：node test/team-task.test.mjs
 //
-// 背景（ROADMAP §4.15）：任务级记忆挂在 tasks.json 某条任务的 insights[] 上，只有"会话绑定"
+// 背景：任务级记忆挂在 tasks.json 某条任务的 insights[] 上，只有"会话绑定"
 // 才看得见；绑定原本只认本地 tsk_ 任务。团队模式下 lead 与队友是两个会话，唯一公共的任务身份
 // 是宿主的团队任务板（task-<n>）。这里钉住四件事：
 //   1. select_task 接受 task-<n> → 映射成同一条本地记忆记录（team:team-root:task-2）并绑定本会话；

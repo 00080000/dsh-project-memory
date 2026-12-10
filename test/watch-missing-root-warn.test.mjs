@@ -1,4 +1,4 @@
-// watch 根在运行期消失：保留索引 + 只告警一次（ROADMAP §6-18）
+// watch 根在运行期消失：保留索引 + 只告警一次
 //
 // 根被删除/rename/挂载点掉线时，轮询**不能**继续走到 storeFor() → save()：save() 会把
 // !formatWritten 当脏并 mkdirSync，把删掉的根重新创建成一个空目录，用户的旧索引也就跟着

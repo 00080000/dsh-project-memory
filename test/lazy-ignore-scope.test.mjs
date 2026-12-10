@@ -1,4 +1,4 @@
-// 懒索引与 index_repo / watch 共用同一套扫描 ignore 口径（ROADMAP §6-15）：
+// 懒索引与 index_repo / watch 共用同一套扫描 ignore 口径：
 //   1. 非 git 根：`node_modules` / `dist` / `vendor` 等内置忽略目录下的文件，不因模型读了一次就入库；
 //   2. 项目根是某个 git 仓库的子目录：父仓 `.gitignore` 仍生效（向上找 `.git`，`git -C root`）；
 //   3. 隐藏路径 / `roots.exclude` 的既有行为不回归；
