@@ -648,7 +648,9 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
     insights: [{ id: 'ins_t', kind: 'lesson', scope: 'task', title: '任务经验', fix: 'x', createdAt: now, updatedAt: now }],
     createdAt: now, updatedAt: now, lastActiveAt: now,
   })
-  // 文件数 0 → maxTasks 下限 5；再放 6 条**更新的**本地未绑定任务，逼 pruneTasks 归档。
+  // 容量基数取索引体积：100 个文件 → maxTasks 5；再放 6 条**更新的**本地未绑定任务，逼 pruneTasks 归档。
+  // （files=0 时不再按 5 条裁：没有索引基数就没有容量基数，见 task-order 的空库用例。）
+  for (let i = 0; i < 100; i++) store.files[`f${i}.js`] = { sha256: 'x', size: 1, type: 'code' }
   for (let i = 0; i < 6; i++) {
     store.addTask({
       id: `tsk_${i}`, title: `本地 ${i}`, projectRoot: root, steps: null, files: [], fileMeta: {}, archived: false,

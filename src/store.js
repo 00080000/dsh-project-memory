@@ -11,6 +11,11 @@ import { mergeById, trackIdChanges } from './util/merge-by-id.js'
 import { recencyMs } from './util/task-view.js'
 
 const FORMAT_FILE = 'format.json'
+// 桶重排的暂存/交换目录与提交标记。重排先整体写 `shards.next/`，再记录标记、两次 rename
+// 交换目录、最后写 format 并清标记；任何一步崩溃，load 都能从"旧目录 + 暂存目录 + 标记"恢复。
+const SHARDS_STAGING = 'shards.next'
+const SHARDS_OLD = 'shards.old'
+const REWRITE_MARKER = '.rewrite.pending'
 const INDEX_FILE = 'index.json'
 const ENTRIES_FILE = 'entries.json'
 const EXPERIENCE_FILE = 'experience.json'
@@ -469,6 +474,10 @@ export class ProjectMemoryStore {
     this._readErrors = new Set()
     this._readOnly = false
     this._readOnlyWarned = false
+    // `shards/` 目录级读失败（EACCES/EMFILE/EIO）：与单文件读错误分开记，恢复判据是 readdir 能过。
+    this._shardsDirError = null
+    // 形态损坏且备份失败：禁止落盘，否则空文档会覆盖唯一副本。
+    this._writeBlocked = false
     /** 距上次桶数校准累计的 shard 变更数：避免每次 save 都做 O(N) 体积估算。 */
     this._shardOpsSinceResize = 0
     /** 加载时的分片 hash：跨进程写冲突检测的基准。 */
@@ -732,6 +741,7 @@ export class ProjectMemoryStore {
   }
 
   _loadSharded() {
+    this._recoverInterruptedRewrite()
     const formatDoc = loadJson(path.join(this.dir, FORMAT_FILE), null, undefined, this._readErrors)
     this._formatDoc = formatDoc
     if (formatDoc && typeof formatDoc.version === 'number' && formatDoc.version >= 3) {
@@ -745,10 +755,17 @@ export class ProjectMemoryStore {
       this._bucketCount = 0
       this._needsShardRewrite = formatDoc !== null
     }
+    const shardsDir = path.join(this.dir, SHARDS_DIR)
     let shardNames = []
     try {
-      shardNames = readdirSync(path.join(this.dir, SHARDS_DIR)).filter((n) => n.endsWith('.json'))
-    } catch {
+      shardNames = readdirSync(shardsDir).filter((n) => n.endsWith('.json'))
+    } catch (err) {
+      // ENOENT 是"这个 store 还没有分片"，属正常新建；其余（EACCES/EMFILE/EIO/ENOTDIR）才是
+      // "读不到"——那不是空库：静默当空会让记忆「消失」，下一次 commit 还会按 files=0 裁剪任务。
+      if (err?.code !== 'ENOENT') {
+        this._shardsDirError = shardsDir
+        console.error(`[dsh-project-memory] cannot list ${SHARDS_DIR}/ (${err?.code || err?.message}); no entries shown and writes disabled until it is readable`)
+      }
       shardNames = []
     }
     let sawLegacy = false
@@ -833,7 +850,7 @@ export class ProjectMemoryStore {
     // 这四个集合的内容刚刚被换掉，让 auxCharsOf/精确估算重算（而不是沿用上一份实例的账）。
     this._auxVersion++
     this._formatWritten = existsSafe(path.join(this.dir, FORMAT_FILE))
-    this._readOnly = this._readErrors.size > 0
+    this._readOnly = this._readErrors.size > 0 || this._shardsDirError !== null
     if (this._readOnly) this._warnReadOnly()
   }
 
@@ -856,7 +873,20 @@ export class ProjectMemoryStore {
   // experience.json 只导入一次，随后改名成 `experience.json.migrated` 只读归档（不删）。
   // 归档与导入必须分开判：老用户的 `migratedAt` 早已写上，只看它会让旧文件永远收不走。
   _loadInsights() {
-    const doc = this._loadJson(path.join(this.dir, INSIGHTS_FILE), null)
+    const file = path.join(this.dir, INSIGHTS_FILE)
+    const doc = this._loadJson(file, null)
+    // 形状不对（`items` 不是数组）不是"没有记忆"：直接换成空文档会在下一次 save 覆盖唯一副本。
+    // 与解析失败同一处置——先备份再重来；备份失败就彻底禁止落盘（宁可这轮不写）。
+    if (doc !== null && !(isRecord(doc) && Array.isArray(doc.items))) {
+      const backup = `${file}.${Date.now()}.corrupt`
+      try {
+        renameSync(file, backup)
+        console.error(`[dsh-project-memory] ${INSIGHTS_FILE} has an unexpected shape; moved to ${path.basename(backup)}`)
+      } catch (err) {
+        this._writeBlocked = true
+        console.error(`[dsh-project-memory] ${INSIGHTS_FILE} has an unexpected shape and could not be backed up: ${err?.message || err}; writes disabled`)
+      }
+    }
     this.insights = isRecord(doc) && Array.isArray(doc.items)
       // items 里混进 null/非对象（手改或旧版写入）会让迁移与召回逐个 `.title` 抛错——过滤掉。
       ? { ...doc, items: doc.items.filter(isRecord) }
@@ -1075,12 +1105,35 @@ export class ProjectMemoryStore {
       this._dirtyBinding ||
       this._dirtyWatch ||
       (!this._formatWritten && !this._legacyBlocked && hasContent)
+    if (this._writeBlocked) {
+      // 形态损坏且备份失败：这一轮绝不落盘，否则空文档会覆盖唯一副本。
+      this.lastSaveOk = false
+      trackDirty(this)
+      this._warnReadOnly()
+      return false
+    }
     if (this._readOnly) {
+      // 目录级读失败单独重试：`readFileSync(目录)` 永远 EISDIR，不能混进文件集合。
+      if (this._shardsDirError) {
+        try {
+          readdirSync(this._shardsDirError)
+          this._shardsDirError = null
+        } catch {
+          this.lastSaveOk = false
+          trackDirty(this)
+          this._warnReadOnly()
+          return false
+        }
+      }
       // 权限/瞬时占用修好后允许同一进程重试；只有全部读错误消失才解除只读。
       let recovered = true
       for (const file of this._readErrors) {
         try {
-          readFileSync(file)
+          // 读到空串不算恢复：0 字节是断电残留，覆盖它等于把唯一副本换成空文档。
+          if (!readFileSync(file, 'utf8').trim()) {
+            recovered = false
+            break
+          }
         } catch (err) {
           if (err?.code !== 'ENOENT') {
             recovered = false
@@ -1308,25 +1361,29 @@ export class ProjectMemoryStore {
     return map
   }
 
-  _writeBucket(index, map, { keepEmpty = false } = {}) {
+  _writeBucket(index, map, { keepEmpty = false, dir = null, sync = true } = {}) {
+    // `dir` 是"桶文件所在目录"（重排时是暂存目录），不能再过 `bucketRelPath` 的 SHARDS_DIR 拼接。
+    const file = dir
+      ? path.join(dir, `bucket-${String(index).padStart(5, '0')}.json`)
+      : bucketRelPath(this.dir, index)
     if (!map.size && !keepEmpty) {
       try {
-        unlinkWithRetry(bucketRelPath(this.dir, index))
+        unlinkWithRetry(file)
       } catch (err) {
         if (err?.code !== 'ENOENT') throw err
       }
       return
     }
-    this._ensureShardsDir()
+    if (!dir) this._ensureShardsDir()
     const items = [...map.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([relPath, item]) => ({ relPath, record: item.record, entries: (item.entries || []).map(withoutPersistedDerived) }))
-    writeJsonAtomic(bucketRelPath(this.dir, index), {
+    writeJsonAtomic(file, {
       version: 3,
       bucket: index,
       bucketSize: this._bucketSize,
       items,
-    }, { ensureDir: false })
+    }, { ensureDir: false, sync })
   }
 
   _writeFormat() {
@@ -1454,13 +1511,85 @@ export class ProjectMemoryStore {
       // shards/ 还不存在：groups 里的桶会在下面建目录
     }
     const written = new Set()
+    const stagingDir = path.join(this.dir, SHARDS_STAGING)
+    const shardsDir = path.join(this.dir, SHARDS_DIR)
+    const oldDir = path.join(this.dir, SHARDS_OLD)
+    const marker = path.join(this.dir, REWRITE_MARKER)
+    // 先把新布局整体写进暂存目录：旧桶在这一步**完全不被动**，崩在这里等价于没发生。
+    rmSync(stagingDir, { recursive: true, force: true })
+    mkdirSync(stagingDir, { recursive: true })
     for (const [index, map] of groups) {
-      this._writeBucket(index, map, { keepEmpty: true })
+      // 暂存桶不逐个 fsync：一次重排可能写上千个桶，每个 fsync 都要数毫秒（实测 156 桶
+      // 1.5s → 50ms）。掉电窗口的兜底是"提交点之前旧目录完好"；kill -9 不丢页缓存，
+      // 崩溃恢复只看标记与目录，两种崩溃都不丢数据。
+      this._writeBucket(index, map, { keepEmpty: true, dir: stagingDir, sync: false })
       written.add(`bucket-${String(index).padStart(5, '0')}.json`)
     }
+    // 暂存目录里也放一份布局描述：交换后 format 还没写就崩时，靠它补齐。
+    writeJsonAtomic(path.join(stagingDir, FORMAT_FILE), {
+      version: 3,
+      layout: 'bucket',
+      bucketSize: this._bucketSize,
+      bucketCount: this._bucketCount,
+    }, { ensureDir: false })
+    // 提交点：标记 → 换目录 → 写 format → 清标记。标记之后任何一步崩溃都由 load 的恢复路径收尾。
+    writeFileSync(marker, String(Date.now()))
+    rmSync(oldDir, { recursive: true, force: true })
+    if (existsSafe(shardsDir)) renameSync(shardsDir, oldDir)
+    renameSync(stagingDir, shardsDir)
+    this._writeFormat()
+    try {
+      unlinkSync(marker)
+    } catch {
+      // 标记已不在：等价于已提交
+    }
+    rmSync(oldDir, { recursive: true, force: true })
     // 全量重排后重建冲突基线：否则后续 removeFile 会拿不到 base、误判成"对方更新"。
     this._baseFileSha = new Map(Object.keys(this.files).map((rel) => [rel, this.files[rel].sha256 ?? null]))
     return written
+  }
+
+  /**
+   * 收尾被中断的桶重排。崩溃点由"标记 + 两个目录"唯一确定：
+   *  - 暂存还在、正式目录仍是旧的 → 交换未开始：删暂存，继续用旧布局；
+   *  - 正式目录已换、旧目录还在、暂存没了 → 交换完成但 format 未写：用桶内那份布局描述补齐 format；
+   *  - 正式目录不在、暂存还在 → 死在两次 rename 之间：把暂存补成正式目录再补齐 format。
+   * 三种情况都不会丢条目：旧桶要么没动过，要么完整躺在 `shards.old/` 里。
+   */
+  _recoverInterruptedRewrite() {
+    const marker = path.join(this.dir, REWRITE_MARKER)
+    if (!existsSafe(marker)) return
+    const shardsDir = path.join(this.dir, SHARDS_DIR)
+    const stagingDir = path.join(this.dir, SHARDS_STAGING)
+    const oldDir = path.join(this.dir, SHARDS_OLD)
+    // 另一个进程可能正在重排（标记已写、目录正在换）：load 不做加锁就动目录会把它拆掉。
+    // 拿不到锁就认为"有人在做"，跳过恢复——下次启动再来（旧目录与暂存都还在，不会更糟）。
+    const release = acquireDirLock(this.dir, { timeoutMs: 200, ensureDir: false })
+    if (!release) return
+    try {
+      if (!existsSafe(shardsDir) && existsSafe(stagingDir)) renameSync(stagingDir, shardsDir)
+      if (existsSafe(shardsDir) && existsSafe(oldDir) && !existsSafe(stagingDir)) {
+        // 交换完成、format 未写：桶内那份描述就是本次重排的目标布局。
+        const staged = loadJson(path.join(shardsDir, FORMAT_FILE), null, undefined, this._readErrors)
+        if (staged && Number.isFinite(staged.bucketCount)) {
+          writeJsonAtomic(path.join(this.dir, FORMAT_FILE), staged, { ensureDir: false })
+          this._formatDoc = staged
+        }
+      }
+      rmSync(stagingDir, { recursive: true, force: true })
+      rmSync(oldDir, { recursive: true, force: true })
+      try {
+        unlinkSync(marker)
+      } catch {
+        // 已不在
+      }
+      console.error('[dsh-project-memory] recovered an interrupted shard rewrite; no entries were lost')
+    } catch (err) {
+      // 恢复失败：保留标记，下次启动再试；本轮按现有目录能读到什么算什么（不会更糟）。
+      console.error(`[dsh-project-memory] shard rewrite recovery failed: ${err?.message || err}`)
+    } finally {
+      release()
+    }
   }
 
   /** 写分片。返回 false 表示删除/写入有失败（保持脏状态，留给重试）。 */
@@ -1936,7 +2065,13 @@ export class ProjectMemoryStore {
   updateTask(id, updates) {
     const task = this.tasks.find((t) => t.id === id)
     if (!task) return false
-    Object.assign(task, updates, { updatedAt: new Date().toISOString() })
+    // `updates` 可能来自 JSON.parse（宿主 / model 给的）：自有 `__proto__` 键会被 `Object.assign`
+    // 按 Set 语义写进原型，凭空造出继承来的 archived/steps 等字段。逐键复制并挡掉原型键。
+    for (const key of Object.keys(updates || {})) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      task[key] = updates[key]
+    }
+    task.updatedAt = new Date().toISOString()
     this._dirtyTasks = true
     this._auxVersion++
     return true
@@ -2005,7 +2140,10 @@ export class ProjectMemoryStore {
    */
   pruneTasks() {
     const fileCount = Object.keys(this.files).length
-    const maxTasks = Math.min(100, Math.max(5, Math.floor(fileCount / 20)))
+    // 没有索引基数就没有容量基数：纯任务项目（未索引 / 全隐藏文件 / shards 暂时读不到）下
+    // `max(5, 0)` 会把第 6 条起每条真实任务静默归档。宁可不裁，也不按猜出来的上限裁。
+    // 注意不能直接 return：函数末尾还要跑废弃团队锚点的回收（那条与容量无关）。
+    const maxTasks = fileCount === 0 ? Infinity : Math.min(100, Math.max(5, Math.floor(fileCount / 20)))
     const bound = new Set(Object.values(this.binding || {}))
     // 团队锚点是宿主任务的镜像，生命周期由宿主（team/task 快照）管：本地容量 GC 不该把它归档，
     // 否则"按 id 直读、从不绑定"的锚点会在任务一多时静默失效，把绑定要求从后门放回来。

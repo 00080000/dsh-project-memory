@@ -113,14 +113,15 @@ export function buildBm25(docs, getFieldText, getPhraseFields) {
   const documents = docs.map((doc) => {
     const text = getFieldText(doc)
     const terms = tokenizeRaw(text)
-    const tf = {}
+    // 无原型对象：`__proto__` 作为词项时，普通 `{}` 的赋值会被静默丢弃，那个词永远打不中。
+    const tf = Object.create(null)
     for (const t of terms) tf[t] = (tf[t] || 0) + 1
     const rawFields = getPhraseFields ? getPhraseFields(doc) : [(doc.title || ''), (doc.keywords || []).join(' ')]
     const phraseFields = Array.isArray(rawFields) ? rawFields : [rawFields]
     const phraseText = phraseFields.filter(Boolean).join(' ').toLowerCase()
     return { doc, length: terms.length, tf, phraseText }
   })
-  const df = {}
+  const df = Object.create(null)
   for (const d of documents) {
     for (const t of Object.keys(d.tf)) df[t] = (df[t] || 0) + 1
   }

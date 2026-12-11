@@ -1,5 +1,5 @@
 import {
-  accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  accessSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
   statSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -38,14 +38,35 @@ function retryTransient(op, attempts = 3) {
  * @param {unknown} data - 要序列化的 JSON 值。
  * @throws 序列化失败或写盘/rename 失败时原样抛出（调用方决定回退策略）。
  */
-export function writeJsonAtomic(file, data, { ensureDir = true } = {}) {
+export function writeJsonAtomic(file, data, { ensureDir = true, sync = true } = {}) {
   const dir = path.dirname(file)
   if (ensureDir) mkdirSync(dir, { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
   const payload = JSON.stringify(data)
   const write = () => {
-    retryTransient(() => writeFileSync(tmp, payload))
+    // 先 fsync 临时文件再 rename：否则断电后可能出现「目标文件在、内容是 0 字节」——
+    // 那是比"没写成"更糟的状态，读取侧会把它当损坏挪走，等于用一份空备份换掉唯一副本。
+    const fd = openSync(tmp, 'w')
+    try {
+      writeFileSync(fd, payload)
+      if (sync) fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
     retryTransient(() => renameSync(tmp, file))
+    if (!sync) return
+    // 目录项也落盘，rename 才不会在断电后消失（POSIX 要求）。打不开目录（Windows / 只读挂载）
+    // 就跳过：这是加固，不是正确性前提。
+    try {
+      const dfd = openSync(dir, 'r')
+      try {
+        fsyncSync(dfd)
+      } finally {
+        closeSync(dfd)
+      }
+    } catch {
+      // 平台不支持打开目录：忽略
+    }
   }
   try {
     write()
@@ -96,6 +117,16 @@ export function readJsonFile(filePath, fallback, { onReadError, onChars } = {}) 
     return fallback
   }
   onChars?.(raw.length)
+  if (!raw.trim()) {
+    // 0 字节 / 纯空白不是"用户清空了整库"，而是断电或崩溃后 rename 已提交、数据未落盘。
+    // 不能当解析失败挪走：挪走的备份同样是空的，反而毁掉唯一的取证材料。保留原文件，报读错误，
+    // 让调用方置只读（save 的重试判据也会因为"仍然是空文件"而继续拒绝覆盖）。
+    console.error(`[dsh-project-memory] ${path.basename(filePath)} is empty; left untouched, writes disabled until it is restored`)
+    const err = new Error(`${filePath} is empty`)
+    err.code = 'EEMPTYJSON'
+    onReadError?.(err)
+    return fallback
+  }
   try {
     return JSON.parse(raw)
   } catch {
@@ -448,6 +479,13 @@ export async function sha256OfFile(filePath) {
  * 未变更文件无需解码。
  */
 export function readFileForIndex(filePath) {
+  // 兜底：显式 `index_doc`、lazy 与 watch 不经过扫描清单，FIFO/设备文件会让同步读**永不返回**
+  // （`/dev/zero` 的 size 是 0，还会绕过 maxFileSizeMb）。一次 lstat 换掉整进程卡死。
+  const st = lstatSync(filePath)
+  if (!st.isFile()) {
+    const target = st.isSymbolicLink() ? statSync(filePath) : st
+    if (!target.isFile()) throw new Error(`not a regular file: ${filePath}`)
+  }
   const buffer = readFileSync(filePath)
   return { hash: sha256OfBuffer(buffer), size: buffer.length, buffer }
 }
@@ -457,11 +495,14 @@ export async function readTextFile(filePath, maxBytes = 2 * 1024 * 1024) {
   // 而 watch/lazy 每轮重试会让它反复发生。
   if (Number.isFinite(maxBytes)) {
     let size = 0
+    let st = null
     try {
-      size = statSync(filePath).size
+      st = statSync(filePath)
     } catch {
-      size = 0 // 交给下面的 readFile 报真实错误（不存在 / 无权限）
+      st = null // 交给下面的 readFile 报真实错误（不存在 / 无权限）
     }
+    if (st && !st.isFile()) throw new Error(`not a regular file: ${filePath}`)
+    if (st) size = st.size
     if (size > maxBytes) {
       throw new Error(`File too large to index as text (${(size / 1024 / 1024).toFixed(1)} MB)`)
     }
@@ -560,6 +601,82 @@ export function nestedStoreRoots(root, memoryDirName, { maxDepth = 3, maxEntries
   return found.sort()
 }
 
+/**
+ * 目录项类型：优先用 dirent（无系统调用），类型未知时（部分网络文件系统返回 DT_UNKNOWN）
+ * 退回 `lstat`。**只用 lstat，不跟随链接**——跟随就会把 FIFO/设备当成"存在且可读"。
+ */
+function direntKind(entry, abs) {
+  if (entry.isFile()) return 'file'
+  if (entry.isDirectory()) return 'dir'
+  if (entry.isSymbolicLink()) return 'link'
+  if (entry.isFIFO()) return 'fifo'
+  if (entry.isSocket()) return 'socket'
+  if (entry.isCharacterDevice()) return 'char'
+  if (entry.isBlockDevice()) return 'block'
+  try {
+    const st = lstatSync(abs)
+    if (st.isFile()) return 'file'
+    if (st.isDirectory()) return 'dir'
+    if (st.isSymbolicLink()) return 'link'
+    if (st.isFIFO()) return 'fifo'
+    if (st.isSocket()) return 'socket'
+    return 'other'
+  } catch {
+    return 'missing'
+  }
+}
+
+/** `real` 是否仍在根的真实路径之内（按分隔符边界，`/a/bc` 不算在 `/a/b` 里）。 */
+function insideRealRoot(real, rootReal) {
+  const platform = process.platform
+  return isInsideKey(storeKey(rootReal, platform), storeKey(real, platform), path.sep)
+}
+
+/**
+ * 符号链接是否可以当普通文件索引：解析后必须是**根内**的普通文件。
+ *
+ * 收紧这条是为了堵一个静默的任意文件读：`readFileSync` 会跟随链接，而 `walkDir` 原先只判
+ * `entry.isDirectory()`——于是 `notes.md -> ~/.ssh/id_rsa` 会被当普通文件收进清单，根外内容
+ * 变成 doc 条目（`summary` 即正文），随后还能被检索与注入。悬空链接、环、指向目录/设备的
+ * 链接一律返回 `null`。
+ */
+function linkInsideRoot(abs, rootReal) {
+  let real
+  try {
+    real = realpathSync(abs)
+  } catch {
+    return null
+  }
+  try {
+    if (!statSync(real).isFile()) return null
+  } catch {
+    return null
+  }
+  return insideRealRoot(real, rootReal) ? real : null
+}
+
+/** 单条路径是否可索引（git 清单没有 dirent，只能 lstat）：普通文件，或根内的符号链接。 */
+function isIndexableEntry(abs, rootReal) {
+  let st
+  try {
+    st = lstatSync(abs)
+  } catch {
+    return false
+  }
+  if (st.isFile()) return true
+  if (st.isSymbolicLink()) return linkInsideRoot(abs, rootReal) !== null
+  return false
+}
+
+/** 根的真实路径；取不到时退回 resolve（后续链接校验会因不在根内而被拒）。 */
+function realRootOf(root) {
+  try {
+    return realpathSync(root)
+  } catch {
+    return path.resolve(root)
+  }
+}
+
 export function walkDir(root, opts = {}) {
   const ignoreNames = opts.ignoreNames || DEFAULT_IGNORE
   const maxFiles = Number.isFinite(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : Infinity
@@ -572,6 +689,7 @@ export function walkDir(root, opts = {}) {
   const out = []
   const skipped = []
   const unreadable = []
+  const rootReal = realRootOf(root)
   const stack = [[root, 0]]
   let capped = false
   let truncated = false
@@ -592,7 +710,8 @@ export function walkDir(root, opts = {}) {
       // （`.env`、`.ssh`）默认落在点文件里；作者真要索引就显式 `index_doc`。
       if (entry.name.startsWith('.')) continue
       const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
+      const kind = direntKind(entry, full)
+      if (kind === 'dir') {
         if (ignoreNames.has(entry.name)) continue
         if (excludedEntryForAbs(full, policy)) continue
         if (nestedStoreName && hasOwnStore(full, nestedStoreName)) {
@@ -606,6 +725,16 @@ export function walkDir(root, opts = {}) {
         }
         stack.push([full, depth + 1])
       } else {
+        // 非常规文件（FIFO / 设备 / 套接字）会让同步读永久阻塞，根外符号链接会把根外内容
+        // 读进 store —— 两者都不收；`readFileSync` 都分辨不出来，只能在扫描期排除。
+        if (kind === 'link') {
+          // 链接必须解析到根内普通文件；解析结果还要再过一次 exclude——否则
+          // `ln -s ./excluded/notes.md safe.md` 能绕过 `roots.exclude`。
+          const real = linkInsideRoot(full, rootReal)
+          if (!real || excludedEntryForAbs(real, policy)) continue
+        } else if (kind !== 'file') {
+          continue
+        }
         if (excludedEntryForAbs(full, policy)) continue
         // 目录链接在 Dirent 里也是 `!isDirectory()`：当文件收下会读成 EISDIR。git 分支已按
         // isFile() 过滤，这里同口径；只 stat 链接项本身。
@@ -744,6 +873,7 @@ export function listProjectFiles(root, opts = {}) {
   const nested = nestedName ? nestedStoreDirsFor(root, listedVisible, nestedName) : new Set()
   const files = []
   const skipped = new Set()
+  const rootReal = realRootOf(root)
   let capped = false
   for (const raw of listedVisible) {
     const rel = String(raw).split(path.sep).join('/')
@@ -782,11 +912,9 @@ export function listProjectFiles(root, opts = {}) {
       capped = true
       break
     }
-    try {
-      if (!statSync(abs).isFile()) continue
-    } catch {
-      continue
-    }
+    // git 只列"曾被跟踪的路径"，但工作区里这条路径完全可能被换成符号链接或 FIFO：
+    // `readFileSync` 会跟随/阻塞，所以与 walkDir 用同一判据（普通文件或根内链接）。
+    if (!isIndexableEntry(abs, rootReal)) continue
     files.push(abs)
   }
   files.sort()

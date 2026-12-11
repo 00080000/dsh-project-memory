@@ -57,7 +57,9 @@ const ok = (name) => { passed++; console.log('  ok', name) }
     id, title: id, projectRoot: root, steps: [], files: [], fileMeta: {},
     archived: false, createdAt: at, updatedAt: at, lastActiveAt: at, ...extra,
   })
-  // 文件数为 0 时 maxTasks = clamp(floor(0/20), 5, 100) = 5；7 条非归档 → 裁 2 条最旧。
+  // 容量上限随索引体积走：100 个文件 → clamp(floor(100/20), 5, 100) = 5；7 条非归档 → 裁 2 条最旧。
+  // （文件数为 0 时不再按 5 条裁：没有索引基数就没有容量基数，见下面的空库用例。）
+  for (let i = 0; i < 100; i++) store.files[`f${i}.js`] = { sha256: 'x', size: 1, type: 'code' }
   for (const day of [1, 2, 3, 4, 5]) store.addTask(task(`tsk_${day}`, `2026-01-0${day}T00:00:00.000Z`))
   // 脏 lastActiveAt、但 updatedAt 最新：展示上算"最新"，裁剪也必须当最新，而不是以 NaN 顺序丢掉。
   store.addTask(task('tsk_dirty_1', '2026-03-01T00:00:00.000Z', { lastActiveAt: 'unknown' }))
@@ -70,6 +72,21 @@ const ok = (name) => { passed++; console.log('  ok', name) }
     '按 updatedAt 兜底参与排序：脏时间戳任务被保留，最旧的两条被归档',
   )
   ok('pruneTasks：归档裁剪与 recencyMs 同一口径')
+}
+
+// ---- 1d. 空库不裁：files=0（未索引 / 全隐藏 / shards 暂时读不到）不是"项目很小"的证据 ----
+{
+  const root = mkdtempSync(path.join(tmpdir(), 'pm-prune-empty-'))
+  mkdirSync(path.join(root, '.dsh-project-memory'), { recursive: true })
+  const store = new ProjectMemoryStore(path.join(root, '.dsh-project-memory')).load()
+  const task = (id) => ({
+    id, title: id, projectRoot: root, steps: [], files: [], fileMeta: {},
+    archived: false, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  })
+  for (let i = 0; i < 10; i++) store.addTask(task(`tsk_${i}`))
+  assert.equal(store.pruneTasks(), 0, '没有索引基数时不能按 5 条上限静默归档真实任务')
+  assert.equal(store.tasks.filter((t) => t.archived).length, 0)
+  ok('pruneTasks：空库不裁（files=0 不推断容量）')
 }
 
 // ---- 2. 集成：list_tasks 与 /tasks 输出同一顺序（新的在前） ----

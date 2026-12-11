@@ -69,14 +69,18 @@ const dir = mkdtempSync(path.join(tmpdir(), 'readjsonfile-'))
   ok('合法 null：原样返回，不落 fallback')
 }
 
-// 6) 空文件按损坏处理：与两处旧实现一致（挪走 + fallback），不原地留着让下一次写覆盖
+// 6) 空文件不是"损坏"，是断电残留：保留原文件、报读错误，让调用方置只读
+//    旧的处置是"挪成 .corrupt 再 fallback"——可备份同样是 0 字节，等于用一份空备份换掉唯一副本。
 {
   const file = path.join(dir, 'empty.json')
   writeFileSync(file, '')
-  assert.equal(readJsonFile(file, { items: [] }).items.length, 0)
-  assert.equal(existsSync(file), false)
-  assert.equal(readdirSync(dir).filter((name) => name.startsWith('empty.json.') && name.endsWith('.corrupt')).length, 1)
-  ok('空文件：按损坏挪走')
+  const errors = []
+  assert.equal(readJsonFile(file, { items: [] }, { onReadError: (err) => errors.push(err) }).items.length, 0)
+  assert.equal(existsSync(file), true, '空文件必须留在原地（它是唯一的取证材料）')
+  assert.equal(readdirSync(dir).filter((name) => name.startsWith('empty.json.') && name.endsWith('.corrupt')).length, 0)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].code, 'EEMPTYJSON')
+  ok('空文件：保留现场并报读错误，不再挪成空备份')
 }
 
 console.log(`\nread-json-file: ${passed} 项通过`)

@@ -465,7 +465,7 @@ function activityOf(ins) {
   return isoMs(ins.lastHitAt) || isoMs(ins.updatedAt) || isoMs(ins.createdAt)
 }
 
-export function applyDecay(items, cfg, nowIso) {
+export function applyDecay(items, cfg, nowIso, { archivedIds = null } = {}) {
   const now = nowIso || new Date().toISOString()
   const limit = Date.parse(now) - cfg.decayDays * DAY_MS
   let archived = 0
@@ -477,6 +477,7 @@ export function applyDecay(items, cfg, nowIso) {
     if (last && last <= limit) {
       it.archived = true
       it.updatedAt = now
+      if (archivedIds) archivedIds.add(it.id)
       archived++
     }
   }
@@ -485,28 +486,37 @@ export function applyDecay(items, cfg, nowIso) {
 
 /**
  * 超限按"最不活跃"物理删除，直到回落到上限，已有 archived 条目优先。
- * 注意：没有归档可删时，本轮归档的条目会在同一次调用的后续循环里被删掉——
- * `archived` 计数是"先归档、随即被删"，不是"留下了软删副本"。
+ *
+ * 衰减与容量的边界由调用方传的 `protectedIds` 决定：`saveInsight` 会把**本轮 `applyDecay`
+ * 刚归档的条目**一并放进去，因此衰减永远是"先软删、可找回"，不会在同一次调用里被硬删；
+ * 而纯粹的容量收敛（超限 → 归档最旧 → 仍超限则回收）保持原有语义。
  */
 export function pruneItems(items, max, nowIso, { protectedIds = new Set() } = {}) {
   const now = nowIso || new Date().toISOString()
   let removed = 0
   let archivedNow = 0
   while (items.length > max) {
-    const arch = items.filter((i) => i && i.archived && !protectedIds.has(i.id)).sort((a, b) => activityOf(a) - activityOf(b))
+    // `protectedIds` 里既放"本次写入的条目"，也放"本轮刚被 applyDecay 归档的条目"——
+    // 后者在本轮只软删、可找回，下一次调用才可能被回收。容量收敛本身（先归档再删最旧的）
+    // 不受影响：那是超限的既定语义，且只动本次没被保护的最旧条目。
+    const arch = items
+      .filter((i) => i && i.archived && !protectedIds.has(i.id))
+      .sort((a, b) => activityOf(a) - activityOf(b))
     if (arch.length) {
       const victim = arch[0]
       const idx = items.indexOf(victim)
       if (idx !== -1) items.splice(idx, 1)
       removed++
-    } else {
-      const sorted = items.filter((i) => i && !protectedIds.has(i.id)).sort((a, b) => activityOf(a) - activityOf(b) || num(a.confidence, 0) - num(b.confidence, 0))
-      const victim = sorted[0]
-      if (!victim) break
-      victim.archived = true
-      victim.updatedAt = now
-      archivedNow++
+      continue
     }
+    const sorted = items
+      .filter((i) => i && !i.archived && !protectedIds.has(i.id))
+      .sort((a, b) => activityOf(a) - activityOf(b) || num(a.confidence, 0) - num(b.confidence, 0))
+    const victim = sorted[0]
+    if (!victim) break
+    victim.archived = true
+    victim.updatedAt = now
+    archivedNow++
   }
   return { removed, archived: archivedNow }
 }
@@ -997,8 +1007,10 @@ function saveProjectInsight(store, globalStore, raw, cfg, now, source, cosine) {
   const items = store.insightItems()
   const res = upsertIntoPool(items, raw, cfg, now, { source, scope: 'project', cosine })
   store.replaceInsightItems(items) // 一律标脏（created/merged/auto-merged/reinforced 都改了数组）
-  applyDecay(items, cfg, now)
-  const pruned = pruneItems(items, cfg.maxProject, now, { protectedIds: new Set([res.id]) })
+  // 本轮衰减归档的条目也进 protectedIds：衰减必须"先软删"，同一次调用里紧接着硬删等于丢数据。
+  const archivedByDecay = new Set()
+  applyDecay(items, cfg, now, { archivedIds: archivedByDecay })
+  const pruned = pruneItems(items, cfg.maxProject, now, { protectedIds: new Set([res.id, ...archivedByDecay]) })
   const promoted = promoteProjectToGlobal(store, globalStore, cfg, now)
   return { ok: true, ...res, scope: 'project', hint: buildHint(res, pruned, promoted) }
 }
@@ -1036,8 +1048,9 @@ function saveTaskInsight(store, globalStore, task, raw, cfg, now, source, cosine
     if (pjTarget) {
       const { replaced } = mergeInto(pjTarget.item, base, cfg, now)
       store.replaceInsightItems(pjItems)
-      applyDecay(pjItems, cfg, now)
-      pruneItems(pjItems, cfg.maxProject, now, { protectedIds: new Set([pjTarget.item.id]) })
+      const archivedByDecay = new Set()
+      applyDecay(pjItems, cfg, now, { archivedIds: archivedByDecay })
+      pruneItems(pjItems, cfg.maxProject, now, { protectedIds: new Set([pjTarget.item.id, ...archivedByDecay]) })
       const promoted = promoteProjectToGlobal(store, globalStore, cfg, now)
       return { ok: true, action: 'auto-merged', id: pjTarget.item.id, scope: 'project', replaced, cos: Number(pjTarget.top1.toFixed(3)), hint: `相似度 ${pjTarget.top1.toFixed(3)}，已自动覆盖 project 级既有条目${replaced.length ? `（覆盖字段 ${replaced.join('/')}）` : ''}${promoted ? '；已自动提升 global' : ''}` }
     }
@@ -1045,8 +1058,9 @@ function saveTaskInsight(store, globalStore, task, raw, cfg, now, source, cosine
     if (pjHit && pjHit.score >= cfg.dedupOverlap) {
       const { replaced } = mergeInto(pjHit.item, base, cfg, now)
       store.replaceInsightItems(pjItems)
-      applyDecay(pjItems, cfg, now)
-      pruneItems(pjItems, cfg.maxProject, now, { protectedIds: new Set([pjHit.item.id]) })
+      const archivedByDecay = new Set()
+      applyDecay(pjItems, cfg, now, { archivedIds: archivedByDecay })
+      pruneItems(pjItems, cfg.maxProject, now, { protectedIds: new Set([pjHit.item.id, ...archivedByDecay]) })
       const promoted = promoteProjectToGlobal(store, globalStore, cfg, now)
       return { ok: true, action: 'linked-project', id: pjHit.item.id, scope: 'project', replaced, hint: `该知识已在 project 级，累计第 ${(pjHit.item.sourceTaskIds || []).length} 个任务命中${promoted ? '；已自动提升 global' : ''}` }
     }
@@ -1169,8 +1183,11 @@ export function promoteAllTasksToProject(store, globalStore, cfg, now) {
   }
   if (promoted) {
     const items = store.insightItems()
-    applyDecay(items, cfg, now)
-    pruneItems(items, cfg.maxProject, now, { protectedIds: promotedIds.size === 1 ? promotedIds : new Set() })
+    const archivedByDecay = new Set()
+    applyDecay(items, cfg, now, { archivedIds: archivedByDecay })
+    const keep = new Set(promotedIds.size === 1 ? promotedIds : [])
+    for (const id of archivedByDecay) keep.add(id)
+    pruneItems(items, cfg.maxProject, now, { protectedIds: keep })
     promoteProjectToGlobal(store, globalStore, cfg, now)
   }
   return promoted
@@ -1204,15 +1221,21 @@ export function promoteProjectToGlobal(store, globalStore, cfg, now) {
       movedIns.movedFrom = { scope: 'project', id: ins.id, at: now }
       glItems.push(movedIns)
     }
-    items.splice(items.indexOf(ins), 1)
     movedIds.add(ins.id)
     moved++
   }
   if (moved) {
-    store.replaceInsightItems(items)
     // 提升只增不减 global：不在这里收口，maxGlobalProcedures 就形同虚设。
     pruneItems(globalStore.items(), cfg.maxGlobalProcedures, now, { protectedIds: movedIds.size === 1 ? movedIds : new Set() })
     globalStore.markDirty()
+    // **先落目标池，再从项目池删源**：两次写之间崩溃时宁可"两边都有"（下次按 id 去重合并），
+    // 也不能"两边都没有"——源已落盘删除、目标从未落盘 = 用户记忆凭空消失。
+    globalStore.commit()
+    if (globalStore.lastCommitOk === false) {
+      // 目标没写成（锁竞争 / 只读）：源保持不动，下次调用再提升。
+      return 0
+    }
+    store.replaceInsightItems(items.filter((it) => !movedIds.has(it.id)))
   }
   return moved
 }

@@ -37,17 +37,32 @@ const ev = (type, data) => ({ type, data })
   ok('tasks + binding 持久化往返')
 }
 
-// --- 2. 容量裁剪：fileCount=0 → 上限 5，6 个任务超限归档最旧 ---
+// --- 2. 容量裁剪：没有索引基数（fileCount=0）时不裁 ---
+// 回归：空库不是"项目很小"的证据。未索引 / 全隐藏文件 / shards 暂时读不到都会让 files=0，
+// 旧实现按 `max(5, 0)` 把第 6 条起每条真实任务静默归档。
 {
   const { root, store } = newProject()
   for (let i = 0; i < 6; i++) {
     store.addTask({ id: `tsk_x_${i}`, title: `T${i}`, projectRoot: root, steps: null, files: [], archived: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastActiveAt: new Date(Date.now() + i).toISOString() })
   }
   store.commit(() => 0)
+  assert.equal(store.getTasks().filter((t) => t.archived).length, 0, '没有索引基数时不能裁任务')
+  assert.equal(store.getTasks().filter((t) => !t.archived).length, 6)
+  ok('容量裁剪：fileCount=0 不推断容量（不静默归档）')
+}
+
+// --- 2a. 有索引基数时超限归档最旧：100 文件 → 上限 5，6 条任务裁 1 条 ---
+{
+  const { root, store } = newProject()
+  for (let i = 0; i < 100; i++) store.files[`f${i}.js`] = { sha256: 'x', size: 1, type: 'code' }
+  for (let i = 0; i < 6; i++) {
+    store.addTask({ id: `tsk_y_${i}`, title: `T${i}`, projectRoot: root, steps: null, files: [], archived: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastActiveAt: new Date(Date.now() + i).toISOString() })
+  }
+  store.commit(() => 0)
   assert.equal(store.getTasks().filter((t) => t.archived).length, 1)
   assert.equal(store.getTasks().filter((t) => !t.archived).length, 5)
   assert.equal(store.getTasks()[0].archived, true) // 最旧被归档
-  ok('容量裁剪：超限归档最旧（fileCount=0 → max 5）')
+  ok('容量裁剪：有索引基数时超限归档最旧')
 }
 
 // --- 2b. 容量裁剪不得碰"仍被会话绑定"的任务 ---
@@ -58,6 +73,7 @@ const ev = (type, data) => ({ type, data })
   const { root, store } = newProject()
   const now = Date.now()
   const old = new Date(now - 30 * 864e5).toISOString()
+  for (let i = 0; i < 100; i++) store.files[`f${i}.js`] = { sha256: 'x', size: 1, type: 'code' }
   store.addTask({ id: 'tsk_bound_old', title: '长期挂着的活', projectRoot: root, steps: null, files: [], archived: false, createdAt: old, updatedAt: old, lastActiveAt: old })
   for (let i = 0; i < 8; i++) {
     store.addTask({ id: `tsk_new_${i}`, title: `T${i}`, projectRoot: root, steps: null, files: [], archived: false, createdAt: new Date(now + i).toISOString(), updatedAt: new Date(now + i).toISOString(), lastActiveAt: new Date(now + i).toISOString() })

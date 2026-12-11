@@ -202,14 +202,50 @@ export function hintQueryText(text) {
     .trim()
 }
 
+/** glob 的硬上限：正常写目标远达不到，超了按"不匹配"处理——宁可漏一次触发，也不挂 CPU。 */
+const GLOB_MAX_PATTERN = 200
+// 候选是绝对路径，深仓库里可能很长；上限放宽到 4KB，再用"总比较次数"兜住 CPU。
+const GLOB_MAX_TEXT = 4096
+const GLOB_MAX_CELLS = 2_000_000
+const GLOB_MAX_STARS = 32
+
 /**
- * glob（只支持 `*`）→ 正则。`?` 不是通配符，必须按字面量转义，否则 `^?` 是非法正则。
- * `suffix: true` 时锚在**路径分段边界**上（`(?:^|/)…$`）：写目标是项目相对路径，而候选常常是
- * 绝对路径（`D:\proj\src\a.ts`），两者只差一个前缀。一次编译、两次 `test()`，不做按段切分的循环。
+ * 手写 wildcard 匹配（只有 `*` 是通配符，`?` 与其他字符按字面量），O(len(pattern) × len(text))，
+ * **没有回溯**。
+ *
+ * 以前是「把每个 `*` 换成 `.*` 再 `test()`」：`********zzz` 这种 pattern 会让一次匹配对候选路径
+ * 做组合爆炸（实测 8 个星号 + 34 字符候选 1.3s、50 字符 >12s）。而 `save_lesson` 会把 trigger
+ * 原样落盘，`auto-inject` 每个 pre-step 又把**全部** insight 的 writes 跑一遍——一条记忆即可
+ * 卡死整个会话。DP 逐格递推（`*` 吃掉任意多字符）最坏 200×200 次比较，且与星号个数无关。
+ *
+ * 大小写不敏感，与旧正则的 `i` 一致（Windows/macOS 文件系统语义）。
  */
-function globToRegExp(pattern, { suffix = false } = {}) {
-  const escaped = String(pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\?/g, '\\?').replace(/\*/g, '.*')
-  return new RegExp(`${suffix ? '(?:^|/)' : '^'}${escaped}$`, 'i')
+function globMatches(pattern, text) {
+  const p = pattern.toLowerCase()
+  const s = text.toLowerCase()
+  if (p.length > GLOB_MAX_PATTERN || s.length > GLOB_MAX_TEXT) return false
+  if (p.length * s.length > GLOB_MAX_CELLS) return false
+  let stars = 0
+  for (let i = 0; i < p.length; i++) if (p[i] === '*') stars++
+  if (stars > GLOB_MAX_STARS) return false
+  const n = p.length
+  const m = s.length
+  // prev[j] = pattern 的前 i 个字符能否匹配 text 的前 j 个字符
+  let prev = new Uint8Array(m + 1)
+  prev[0] = 1
+  for (let i = 1; i <= n; i++) {
+    const cur = new Uint8Array(m + 1)
+    const c = p[i - 1]
+    if (c === '*') {
+      cur[0] = prev[0]
+      for (let j = 1; j <= m; j++) cur[j] = prev[j] || cur[j - 1] ? 1 : 0
+    } else {
+      cur[0] = 0
+      for (let j = 1; j <= m; j++) cur[j] = prev[j - 1] && s[j - 1] === c ? 1 : 0
+    }
+    prev = cur
+  }
+  return prev[m] === 1
 }
 
 /**
@@ -330,12 +366,16 @@ function normalizeMatchPath(value) {
 function matchAnyPath(pattern, targets) {
   const p = normalizeMatchPath(pattern)
   if (!p) return false
-  const full = globToRegExp(p)
-  const tail = globToRegExp(p, { suffix: true })
   return (targets || []).some((cand) => {
     const c = normalizeMatchPath(cand)
     if (!c) return false
-    return full.test(c) || tail.test(c)
+    // 整串命中，或"从某个路径分段边界起的后缀"命中（`D:/proj/src/a.ts` 的后缀 `src/a.ts`）。
+    // 后缀是分段边界而不是子串：`notlib/a.ts` 不会被 `lib/a.ts` 命中。
+    if (globMatches(p, c)) return true
+    for (let i = 1; i < c.length; i++) {
+      if (c[i] === '/' && globMatches(p, c.slice(i + 1))) return true
+    }
+    return false
   })
 }
 
