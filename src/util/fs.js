@@ -1,6 +1,6 @@
 import {
-  accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync,
-  realpathSync, unlinkSync, writeFileSync,
+  accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  statSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -662,6 +662,35 @@ function gitListedFiles(root) {
   }
 }
 
+/**
+ * 丢掉穿过链接目录的清单条目：win32 上 git 把 junction 当普通目录，`ls-files` 会顺着它重复列出
+ * 整棵子树（指向祖先时成倍重复、指向项目外时把外部内容拉进语料）。POSIX 上 git 不跟随目录链接。
+ */
+function dropLinkedFiles(root, rels) {
+  const cache = new Map()
+  const isLink = (dir) => {
+    let link = cache.get(dir)
+    if (link === undefined) {
+      try {
+        link = lstatSync(path.join(root, dir)).isSymbolicLink()
+      } catch {
+        link = false
+      }
+      cache.set(dir, link)
+    }
+    return link
+  }
+  return rels.filter((raw) => {
+    const segs = String(raw).split(path.sep).join('/').split('/')
+    let cur = ''
+    for (let i = 0; i < segs.length - 1; i++) {
+      cur = cur ? `${cur}/${segs[i]}` : segs[i]
+      if (isLink(cur)) return false
+    }
+    return true
+  })
+}
+
 /** git 清单里所有“自带 store 的祖先目录”（相对路径）；不再受 nestedStoreRoots 的深度/300 目录预算限制。 */
 function nestedStoreDirsFor(root, rels, memoryDirName) {
   const found = new Set()
@@ -709,12 +738,14 @@ export function listProjectFiles(root, opts = {}) {
   }
   const maxFiles = Number.isFinite(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : Infinity
   const maxDepth = Number.isFinite(opts.maxDepth) && opts.maxDepth > 0 ? opts.maxDepth : Infinity
+  // 必须早于 nestedStoreDirsFor / maxDepth：链接里的路径会伪造"嵌套子根"、把扫描顶成 truncated。
+  const listedVisible = process.platform === 'win32' ? dropLinkedFiles(root, listed) : listed
   const nestedName = opts.nestedStoreName || null
-  const nested = nestedName ? nestedStoreDirsFor(root, listed, nestedName) : new Set()
+  const nested = nestedName ? nestedStoreDirsFor(root, listedVisible, nestedName) : new Set()
   const files = []
   const skipped = new Set()
   let capped = false
-  for (const raw of listed) {
+  for (const raw of listedVisible) {
     const rel = String(raw).split(path.sep).join('/')
     if (!rel) continue
     const segs = rel.split('/')

@@ -350,4 +350,43 @@ const writeLock = (d, meta, ageMs = 0) => {
   }
 }
 
+// --- 9. git 清单跳过链接目录（junction 会被 git 当普通目录跟着列） --------------------
+// 指向祖先时同一批文件成倍重复（还会把扫描顶到 maxDepth），指向项目外时会把外部内容拉进语料。
+{
+  const root = path.join(tmp(), 'gitlink')
+  mkdirSync(path.join(root, 'src'), { recursive: true })
+  writeFileSync(path.join(root, 'package.json'), '{}')
+  writeFileSync(path.join(root, 'src', 'a.js'), 'export const a = 1\n')
+  const outside = path.join(tmp(), 'outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(path.join(outside, 'secret.md'), '# outside\n')
+
+  let ready = process.platform === 'win32'
+  try {
+    execFileSync('git', ['init', '-q', root], { stdio: 'ignore', windowsHide: true })
+  } catch {
+    ready = false
+  }
+  if (ready) {
+    try {
+      symlinkSync(root, path.join(root, 'loop'), 'junction')
+      symlinkSync(outside, path.join(root, 'assets'), 'junction')
+    } catch {
+      ready = false
+    }
+  }
+  if (ready) {
+    const res = listProjectFiles(root, { config: {} })
+    const rels = res.files.map((f) => path.relative(root, f).split(path.sep).join('/'))
+    assert.ok(rels.includes('src/a.js'), '普通文件仍要被列出')
+    assert.ok(!rels.some((r) => r === 'loop' || r.startsWith('loop/')), '指向祖先的链接不得被跟随')
+    assert.ok(!rels.some((r) => r === 'assets' || r.startsWith('assets/')), '指向项目外的链接不得被跟随')
+    assert.equal(res.truncated, false, '链接子树不该把扫描顶到截断')
+    assert.deepEqual(res.skipped, [], '链接子树不该被报成嵌套子根')
+    ok('git：junction 子树整体跳过（不重复、不收项目外内容）')
+  } else {
+    console.log('  skip 链接目录（非 win32 / git 或链接不可用）')
+  }
+}
+
 console.log(`\nwindows-compat tests: ${passed} passed`)
