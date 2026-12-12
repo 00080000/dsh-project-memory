@@ -10,11 +10,12 @@
 //      全部退化成兜底 op `shell-run`；
 //   4. 原生 Windows 的 `pwsh.exe` / `cmd.exe` 被标成 `hosts: ['wsl']`（guard.hosts 收窄反了）。
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir, uptime } from 'node:os'
 import path from 'node:path'
 
-import { acquireDirLock, inspectDirLock, storeKey } from '../src/util/fs.js'
+import { acquireDirLock, inspectDirLock, listProjectFiles, storeKey } from '../src/util/fs.js'
 import { extractPathTokens } from '../src/util/path-token.js'
 import { buildReadinessContext, matchTrigger } from '../src/readiness.js'
 import { classifyShellCommand, classifyToolCall } from '../src/ops.js'
@@ -265,6 +266,88 @@ const writeLock = (d, meta, ageMs = 0) => {
     assert.deepEqual(onDisk, [], '删除后另一种写法的根不得在下一次 save 复活')
   }
   ok('watch.json 按大小写归一：不重复、删除不复活')
+}
+
+// --- 7. 目录链接不进语料（walk 分支） -------------------------------------------------
+// Dirent 对目录链接也报 `!isDirectory()`：当文件收下会读成 EISDIR；git 分支已过滤，walk 同口径。
+{
+  const root = path.join(tmp(), 'dirlink')
+  mkdirSync(path.join(root, 'real-dir'), { recursive: true })
+  writeFileSync(path.join(root, 'real-dir', 'x.md'), '# x\n')
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+  let madeDirLink = false
+  try {
+    symlinkSync(path.join(root, 'real-dir'), path.join(root, 'notes.md'), linkType)
+    madeDirLink = true
+  } catch {
+    // 没有创建链接的权限（Windows 普通用户建 symlink 需要开发者模式）：跳过本段断言
+  }
+  if (madeDirLink) {
+    const res = listProjectFiles(root, { gitAware: false, config: {} })
+    const rels = res.files.map((f) => path.relative(root, f).split(path.sep).join('/'))
+    assert.ok(!rels.includes('notes.md'), '目录链接不能被当成文件收进语料')
+    assert.ok(rels.includes('real-dir/x.md'), '链接指向的真实目录本身仍要被扫描')
+    ok('walk：目录链接（junction / dir symlink）当目录而不是文件')
+  } else {
+    console.log('  skip 目录链接（本机无创建链接权限）')
+  }
+
+  // 指向文件的链接仍要收：断掉它会让"仓库里用软链共享的配置"静默消失
+  let madeFileLink = false
+  try {
+    writeFileSync(path.join(root, 'real.txt'), 'linked content\n')
+    symlinkSync(path.join(root, 'real.txt'), path.join(root, 'alias.txt'), 'file')
+    madeFileLink = true
+  } catch {
+    // 同上：无权限就跳过
+  }
+  if (madeFileLink) {
+    const res = listProjectFiles(root, { gitAware: false, config: {} })
+    const rels = res.files.map((f) => path.relative(root, f).split(path.sep).join('/'))
+    assert.ok(rels.includes('alias.txt'), '指向文件的链接仍应进语料')
+    ok('walk：文件链接仍被索引（只排除目录链接）')
+  } else {
+    console.log('  skip 文件链接（本机无创建链接权限）')
+  }
+}
+
+// --- 8. git 清单包含 >260 字符的未跟踪路径 -------------------------------------------
+// 默认 MAX_PATH 下 git 会漏列它们且退出码仍为 0；修复是 `-c core.longpaths=true`（仅 win32）。
+{
+  const root = path.join(tmp(), 'longpath')
+  mkdirSync(root, { recursive: true })
+  writeFileSync(path.join(root, 'package.json'), '{}')
+  let gitOk = true
+  try {
+    execFileSync('git', ['init', '-q', root], { stdio: 'ignore', windowsHide: true })
+  } catch {
+    gitOk = false
+  }
+  if (gitOk) {
+    let dir = root
+    while (path.join(dir, 'a.md').length < 300) dir = path.join(dir, 'x'.repeat(30))
+    let made = true
+    try {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path.join(dir, 'a.md'), '# deep\n')
+    } catch {
+      made = false // 文件系统不肯建超长路径：本机无法验证
+    }
+    if (made) {
+      const deepFile = path.join(dir, 'a.md')
+      const res = listProjectFiles(root, { config: {} })
+      assert.ok(
+        res.files.includes(deepFile),
+        `git 清单漏掉了 ${deepFile.length} 字符的未跟踪文件（需要 -c core.longpaths=true）`,
+      )
+      assert.equal(res.truncated, false, '这不是截断，不能拿它当"扫描不完整"')
+      ok(`git 清单收录 >260 字符路径（实测 ${deepFile.length} 字符）`)
+    } else {
+      console.log('  skip 超长路径（文件系统拒绝创建）')
+    }
+  } else {
+    console.log('  skip 超长路径（git 不可用）')
+  }
 }
 
 console.log(`\nwindows-compat tests: ${passed} passed`)

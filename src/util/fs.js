@@ -607,6 +607,17 @@ export function walkDir(root, opts = {}) {
         stack.push([full, depth + 1])
       } else {
         if (excludedEntryForAbs(full, policy)) continue
+        // 目录链接在 Dirent 里也是 `!isDirectory()`：当文件收下会读成 EISDIR。git 分支已按
+        // isFile() 过滤，这里同口径；只 stat 链接项本身。
+        if (entry.isSymbolicLink()) {
+          let st
+          try {
+            st = statSync(full)
+          } catch {
+            continue // 断链
+          }
+          if (!st.isFile()) continue
+        }
         if (out.length >= maxFiles) {
           truncated = true
           capped = true
@@ -625,6 +636,12 @@ export function walkDir(root, opts = {}) {
 }
 
 /**
+ * Windows 上 git 默认按 MAX_PATH 访问路径：>260 字符的未跟踪文件会被 `ls-files` 漏列
+ * （stdout 无该条、退出码仍 0），`check-ignore` 直接失败。只在 win32 追加，其它平台 argv 不变。
+ */
+const GIT_LONG_PATH_ARGS = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
+
+/**
  * git 工作区文件（已跟踪 + 未跟踪且未被忽略）；git 不可用/不是仓库时返回 null。
  * `--exclude-standard` 让嵌套 `.gitignore` 也生效。
  * @param {string} root 项目根
@@ -632,7 +649,7 @@ export function walkDir(root, opts = {}) {
  */
 function gitListedFiles(root) {
   try {
-    const out = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    const out = execFileSync('git', [...GIT_LONG_PATH_ARGS, '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -766,7 +783,7 @@ function findGitWorkTree(dir) {
 export function isGitIgnored(root, filePath) {
   if (!root || !filePath || !findGitWorkTree(root)) return false
   try {
-    execFileSync('git', ['-C', root, 'check-ignore', '-q', '--', relativePath(root, filePath)], {
+    execFileSync('git', [...GIT_LONG_PATH_ARGS, '-C', root, 'check-ignore', '-q', '--', relativePath(root, filePath)], {
       stdio: 'ignore',
       windowsHide: true,
     })
@@ -797,7 +814,7 @@ export function isGitIgnoredBatch(root, rels) {
   }
   try {
     // `-z` 让输入输出都以 NUL 分隔：文件名里带换行/空格也不会错位。
-    const out = execFileSync('git', ['-C', root, 'check-ignore', '--stdin', '-z'], {
+    const out = execFileSync('git', [...GIT_LONG_PATH_ARGS, '-C', root, 'check-ignore', '--stdin', '-z'], {
       input: rels.join('\0') + '\0',
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
