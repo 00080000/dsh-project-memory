@@ -834,7 +834,7 @@ export function removeMemory({ store, globalStore, idOrQuery, maxMatches = 10, t
     id: item.id,
     home,
     taskId,
-    title: String(item.title || item.problem || '(untitled)').slice(0, 60),
+    title: String(item.title || item.problem || UNTITLED_TITLE).slice(0, 60),
   })
   const pools = { project: [], global: [], task: [] }
   for (const it of (store && typeof store.insightItems === 'function' ? store.insightItems() : []) || []) pools.project.push(at('project', it))

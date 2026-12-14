@@ -15,6 +15,7 @@ import { createVisibleState, ensureVisible, isBlockVisible, isEntryVisible, isIt
 import { SOURCE_KIND, isOwnInjection } from './util/message-source.js'
 import { sessionWorkingDir } from './util/session-dir.js'
 import { cfgInsight, GlobalStore, defaultGlobalFile, recordHit } from './insight-store.js'
+import { UNTITLED_TITLE } from './util/insight-fields.js'
 import { projectTags } from './project-profile.js'
 import { rankEntriesMergedScored } from './util/search.js'
 import { insightToEntry, insightScoringText } from './recall.js'
@@ -188,7 +189,7 @@ export function buildEntryContent(task, cfg, { withEdited = true } = {}) {
   // 团队锚点不存步骤（宿主团队任务板才是唯一来源），别在卡上留一个空的“进度: ”。
   const progress = steps.length ? `${steps.length} 步` : (task.teamTaskId ? '见宿主团队任务板' : '')
   const card = [
-    `任务: ${task.title || '(untitled)'}`,
+    `任务: ${task.title || UNTITLED_TITLE}`,
     `进度: ${progress}`,
     ...steps.slice(0, 12).map((s, i) => `  ${i + 1}. ${s}`),
   ]

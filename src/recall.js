@@ -5,6 +5,7 @@
  */
 import { rankEntriesMergedScored, rankEntriesStreaming, tokenizeRaw, CJK_RANGE } from './util/search.js'
 import { CYRILLIC_RANGE } from './util/ru.js'
+import { UNTITLED_TITLE } from './util/insight-fields.js'
 
 /**
  * 短拉丁片段不算检索证据（只用于经验/洞察两层）：`no-op` 会切出 `no` / `op`，
@@ -111,7 +112,7 @@ export function insightToEntry(ins) {
     prev: ins?.prev && typeof ins.prev === 'object' ? ins.prev : undefined,
     files: Array.isArray(ins?.files) ? ins.files : [],
     symbols: Array.isArray(ins?.symbols) ? ins.symbols : [],
-    title: String(ins?.title || '(untitled)'),
+    title: String(ins?.title || UNTITLED_TITLE),
     summary: insightBodyText(ins).slice(0, 300),
     // 检索用词项：pattern/problem/reason 是"症状"侧词汇；fix 已在 summary 里，title 之外单算 1 份。
     terms: [ins?.pattern, ins?.problem, ins?.reason, ...(Array.isArray(derived.paths) ? derived.paths : [])].filter(Boolean).join(' '),

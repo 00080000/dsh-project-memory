@@ -12,6 +12,7 @@ import { createVectorRerank, vectorItemsFrom } from '../vector-index.js'
 import { resolveLinkedSymbols } from '../link.js'
 import { truncate } from '../util/text.js'
 import { stepContent, stepStatus, sessionIdOf } from '../util/task-view.js'
+import { UNTITLED_TITLE } from '../util/insight-fields.js'
 import { isTeamTaskId, recheckTeamAnchor, resolveTeamTask, taskVisibleTo, teamIdOf, teamMemoryTaskId } from '../setup/team-task.js'
 import { cfgValue } from '../util/config.js'
 function toAbs(root, rel) {
@@ -322,7 +323,7 @@ export function queryMemoryTool(ctx, config) {
             const source = src ? ` (source: ${toAbs(root, src)})` : ''
             // `problem`/`solution` 只是 v0.4 的字段形状：`save_lesson` 写 kind:'experience'
             // 时没有这两个参数（正文在 fix/choice/body 里），直接用会渲染出 `undefined`。
-            const problem = e.problem || e.title || '(untitled)'
+            const problem = e.problem || e.title || UNTITLED_TITLE
             const solution = e.solution || e.fix || e.choice || e.body || '(no text)'
             block.push(
               `### Problem: ${problem} (score: ${Math.round(rel * 100)}, id: ${e.id})\n- solution: ${solution}${source}\n- updated: ${e.updatedAt}`,

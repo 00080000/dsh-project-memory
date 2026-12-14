@@ -13,8 +13,12 @@
 //   4. 原型链上的键（`__proto__` / `constructor`）当非法值处理 —— 查表若用
 //      `map[kind] || 'body'` 会返回原型成员（对象/函数），下游拿它当字段名就写不进东西。
 import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { INSIGHT_KINDS } from '../src/insight-store.js'
-import { bodyFieldOf, pruneKindFields, titleFieldOf } from '../src/util/insight-fields.js'
+import { insightToEntry } from '../src/recall.js'
+import { UNTITLED_TITLE, bodyFieldOf, pruneKindFields, titleFieldOf } from '../src/util/insight-fields.js'
 
 let passed = 0
 const ok = (name) => {
@@ -76,6 +80,29 @@ const ok = (name) => {
     assert.equal(titleFieldOf(kind), null, `${kind} 是非法 kind，没有标题镜像字段`)
   }
   ok('原型链键当非法值处理：返回 body / null 而不是原型成员')
+}
+
+// ---- 5. 无标题占位符只有定义处一份：各层展示兜底必须 import，不能各抄一遍 ----
+{
+  assert.equal(UNTITLED_TITLE, '(untitled)', '占位符是产品文案：改这里时同步改断言，别只改某个调用点')
+  assert.equal(insightToEntry({}).title, UNTITLED_TITLE, '缺失 title 的召回条目用同一占位符')
+  assert.equal(insightToEntry({ title: '' }).title, UNTITLED_TITLE, '空串 title 也走同一占位符')
+  const srcRoot = fileURLToPath(new URL('../src', import.meta.url))
+  const files = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(file)
+      else if (/\.(js|ts|tsx)$/.test(entry.name)) files.push(file)
+    }
+  }
+  walk(srcRoot)
+  const copies = files
+    .filter((file) => file !== path.join(srcRoot, 'util', 'insight-fields.js'))
+    .filter((file) => /['"]\(untitled\)['"]/.test(readFileSync(file, 'utf8')))
+    .map((file) => path.relative(srcRoot, file))
+  assert.deepEqual(copies, [], '占位符只允许定义在 util/insight-fields.js；其他层请 import UNTITLED_TITLE')
+  ok('无标题占位符只有一份：缺失/空串 title 走同一常量，src 里无硬编码副本')
 }
 
 console.log(`\ninsight-fields tests: ${passed} passed`)

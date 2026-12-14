@@ -5,6 +5,7 @@
  */
 import path from 'node:path'
 import { assertIndexRoot, assertSafeRoot, memoryRootFor, normalizeCitationFiles } from './util/fs.js'
+import { UNTITLED_TITLE } from './util/insight-fields.js'
 import { ProjectMemoryStore, storeOverview } from './store.js'
 import { cfgInsight, defaultGlobalFile, GlobalStore, removeMemory, saveInsight } from './insight-store.js'
 import { insightBodyText, recallItems } from './recall.js'
@@ -85,7 +86,7 @@ export function createProjectMemoryService(ctx, config) {
         const item = hit.item || {}
         return {
           id: item.insightId || item.id || '',
-          title: String(item.title || item.problem || '(untitled)'),
+          title: String(item.title || item.problem || UNTITLED_TITLE),
           snippet: snippetOf(item),
           citation: citationOf(root, item),
         }

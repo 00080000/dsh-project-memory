@@ -12,6 +12,7 @@ import { cfgInsight, saveInsight, GlobalStore, defaultGlobalFile } from './insig
 import { chatText, parseStructuredJson } from './llm.js'
 import { noteDegraded } from './llm-route.js'
 import { stepContent } from './util/task-view.js'
+import { UNTITLED_TITLE } from './util/insight-fields.js'
 
 export const REFLECT_SYSTEM =
   'You distill task work into durable lessons and decisions for project memory. ' +
@@ -77,7 +78,7 @@ export async function reflectTaskAfter({ config, llm, root, taskId, reason = 'tr
 
     const snap = taskReflectionSnapshot(task)
     const user =
-      `Task: ${snap.title || '(untitled)'}\n` +
+      `Task: ${snap.title || UNTITLED_TITLE}\n` +
       (snap.steps ? `Steps:\n${snap.steps.slice(0, 2000)}\n` : '') +
       (snap.files ? `Files touched:\n${snap.files.slice(0, 1000)}\n` : '') +
       `Trigger: ${reason}\n\nReturn the JSON object.`
