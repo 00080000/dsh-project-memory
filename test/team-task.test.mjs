@@ -255,7 +255,19 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
 
   onSessionEvent(config, session, {
     type: 'team/task',
-    data: { version: 2, teamId: 'team-root', task: { ...views['task-4'], revision: 3, status: 'deleted' } },
+    data: {
+      version: 2,
+      teamId: 'team-root',
+      task: { ...views['task-4'], revision: 3, status: 'pending', ownerId: undefined, ownerName: undefined },
+    },
+  }, meta)
+  const released = loadStore(dir).getTask('team:team-root:task-4')
+  assert.equal(released.teamOwnerName, undefined, 'release 后当前 owner 必须清空')
+  assert.equal(released.teamLastOwnerName, 'mate', '最后 owner 保留，团队页才有历史可显示')
+
+  onSessionEvent(config, session, {
+    type: 'team/task',
+    data: { version: 2, teamId: 'team-root', task: { ...views['task-4'], revision: 4, status: 'deleted' } },
   }, meta)
   const gone = loadStore(dir).getTask('team:team-root:task-4')
   assert.equal(gone.archived, true, '团队任务被删（tombstone）→ 本地锚点归档')
@@ -274,8 +286,9 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   const invocation = (rawInput) => ({ agent: lead.exec.agent, rawInput })
   const snapshot = tasksCommandDefinition(config, {}).handler(invocation('/tasks'))
   assert.equal(snapshot.kind, 'success')
-  assert.match(snapshot.text, /含团队任务 1 套/, '/tasks 总览标出团队任务数量')
-  assert.match(snapshot.text, /团队任务 task-2/, '/tasks 每行标出团队任务 id')
+  assert.match(snapshot.text, /团队任务 1 套在「团队」页/, '/tasks 总览把团队任务指向团队页')
+  assert.doesNotMatch(snapshot.text, /● 迁移鉴权/, '/tasks 的工作流清单不再混入团队任务')
+  assert.match(snapshot.text, /当前绑定团队任务 task-2/, '/tasks 标出当前绑定的是团队任务')
 
   const listed = await listTasksTool(config).execute({}, lead.exec)
   assert.match(listed, /团队任务 task-2/, 'list_tasks 同样标出团队任务（不会误认成自建任务）')
@@ -628,7 +641,8 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   const listed = await listTasksTool(config).execute({}, lead.exec)
   assert.match(listed, /进度: 见宿主团队任务板/, 'list_tasks 不显示 0/0 的空进度')
   const snapshot = tasksCommandDefinition(config, {}).handler(invocation('/tasks'))
-  assert.match(snapshot.text, /步骤 见宿主团队任务板/, '/tasks 也不显示“无步骤”')
+  assert.doesNotMatch(snapshot.text, /● .*新名/, '/tasks 工作流清单不渲染团队锚点')
+  assert.match(snapshot.text, /当前绑定团队任务 task-2/, '/tasks 仍标出当前绑定的团队任务')
   const card = buildEntryContent(loadStore(dir).getTask(anchorId), {})
   assert.match(card, /进度: 见宿主团队任务板/, '注入卡也不留空的“进度:”')
 

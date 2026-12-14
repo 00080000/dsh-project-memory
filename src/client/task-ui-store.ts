@@ -13,7 +13,7 @@ const STORAGE_KEY = 'dsh-pm-task-panel-ui'
  * 两边各抄一份必然漂移 —— 实测就是这样：菜单行去执行宿主命令"开记忆页"，而面板的 view
  * 是组件内部 state，谁也够不着它，于是点击没有任何可见效果。
  */
-export const PANEL_VIEWS = ['task', 'project', 'global'] as const
+export const PANEL_VIEWS = ['task', 'team', 'project', 'global'] as const
 export type PanelView = (typeof PANEL_VIEWS)[number]
 
 /** 把任意值收敛成一个合法视图页（脏 localStorage / 外部传入都要过这一关）。 */

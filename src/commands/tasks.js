@@ -7,6 +7,7 @@ import { NO_PROJECT_ROOT_NOTE, projectRootFor } from '../setup/taskbridge.js'
 import { fencedJson, invocationContext } from './invocation.js'
 import { sortTasksByRecency, stepContent, stepProgress, stepStatus, timeAgo } from '../util/task-view.js'
 import { taskVisibility } from '../setup/team-task.js'
+import { buildTeamView } from '../team-view.js'
 
 // 快照会原样写进会话历史（command/done），没有上限时一个异常任务就能把单条消息撑到几十 MB。
 // 截断只发生在**展示载荷**里，不碰 store；超出部分由 totals 告知调用方。
@@ -17,7 +18,7 @@ function cappable(list, max) {
   return { slice: arr.slice(0, max), total: arr.length }
 }
 
-export function buildTaskPayload(tasks, boundId, archived, root = null) {
+export function buildTaskPayload(tasks, boundId, archived, root = null, team = null) {
   return JSON.stringify({
     tasks: tasks.map((t) => {
       const steps = cappable(t.steps, SNAPSHOT_LIMITS.steps)
@@ -50,6 +51,7 @@ export function buildTaskPayload(tasks, boundId, archived, root = null) {
     // 项目根：客户端用它把跨标签页广播限定在同一个项目里（不同项目共用一个浏览器时，
     // 没有这个键就会把 A 项目的任务贴到 B 项目的面板上）。
     root: root || null,
+    ...(team ? { team } : {}),
   })
 }
 
@@ -67,37 +69,41 @@ export function renderTaskSnapshot(config, cwd, sid, exec = null) {
   if (!root) return { kind: 'error', text: NO_PROJECT_ROOT_NOTE }
   const store = new ProjectMemoryStore(memoryRootFor(root, config.memoryDir)).load()
   const visible = exec ? taskVisibility(exec) : null
-  const tasks = visible ? store.getTasks().filter(visible) : store.getTasks()
+  const allTasks = visible ? store.getTasks().filter(visible) : store.getTasks()
+  // 团队任务从工作流页移走：它们是宿主任务板的镜像，统一进只读团队页。
+  const localTasks = allTasks.filter((task) => !task.teamTaskId)
   // 最近活跃的在前：面板/`/tasks`/list_tasks 三处同一份顺序（见 util/task-view.js）。
-  const active = sortTasksByRecency(tasks.filter((t) => !t.archived))
-  const archived = tasks.length - active.length
   const boundId = sid ? store.getBoundTaskId(sid) : null
-  const bound = boundId ? tasks.find((t) => t.id === boundId) : null
+  const team = buildTeamView({ store, agent: exec?.agent || null, boundTaskId: boundId })
+  const active = sortTasksByRecency(localTasks.filter((t) => !t.archived))
+  const archived = localTasks.filter((t) => t.archived).length
+  const bound = boundId ? localTasks.find((t) => t.id === boundId) : null
+  const boundTeam = team?.tasks.find((task) => task.current) || null
 
   if (!active.length) {
-    const payload = buildTaskPayload([], boundId, archived, root)
-    const note = `项目 ${root}\n任务记录: 0 套${archived ? `（归档 ${archived}）` : ''}。让模型开始干活并维护 todo 清单后会自动建档。`
+    const payload = buildTaskPayload([], boundId, archived, root, team)
+    const teamNote = team?.available ? `团队任务 ${team.totals.tasks} 套在「团队」页。` : ''
+    const boundNote = boundTeam ? `当前绑定团队任务 ${boundTeam.id}。` : ''
+    const note = `项目 ${root}\n任务记录: 0 套${archived ? `（归档 ${archived}）` : ''}。${teamNote}${boundNote}让模型开始干活并维护 todo 清单后会自动建档。`
     return { kind: 'success', text: fencedJson(note, payload) }
   }
-  const teamCount = active.filter((t) => t.teamTaskId).length
-  const teamNote = teamCount ? `（含团队任务 ${teamCount} 套）` : ''
+  const teamNote = team?.available ? `；团队任务 ${team.totals.tasks} 套在「团队」页` : ''
   const lines = [`项目 ${root}`, `任务: ${active.length} 套${archived ? `（归档 ${archived}）` : ''}${teamNote}`, '']
   for (const t of active) {
     const { done, total } = stepProgress(t)
-    // 团队锚点不存步骤：别把"宿主团队任务板上的进度"显示成"无步骤"。
-    const progress = total ? `${done}/${total}` : (t.teamTaskId ? '见宿主团队任务板' : '无步骤')
+    // 这个清单只剩本地任务；团队任务在「团队」页按宿主任务板展示。
+    const progress = total ? `${done}/${total}` : '无步骤'
     const inProgress = (t.steps || []).find((s) => stepStatus(s) === 'in_progress')
     const step = inProgress ? ` · 当前: ${stepContent(inProgress)}` : ''
     const marker = bound && bound.id === t.id ? '（本会话绑定）' : ''
-    // 团队任务与自建任务同名时不至于被看成一件事：标注它来自宿主的团队任务板。
-    const team = t.teamTaskId ? `（团队任务 ${t.teamTaskId}${t.teamTaskStatus ? ` · ${t.teamTaskStatus}` : ''}）` : ''
     const files = (t.files || []).slice(0, 8)
     const fileLine = files.length ? `\n  文件: ${files.join(', ')}${t.files.length > 8 ? ' …' : ''}` : ''
-    lines.push(`● ${t.title}${marker}${team}  步骤 ${progress}${step} · ${timeAgo(t.lastActiveAt || t.updatedAt)}${fileLine}`)
+    lines.push(`● ${t.title}${marker}  步骤 ${progress}${step} · ${timeAgo(t.lastActiveAt || t.updatedAt)}${fileLine}`)
   }
+  if (boundTeam) lines.push('', `当前绑定团队任务 ${boundTeam.id}（在「团队」页查看/展示）。`)
   lines.push('', '续接/改名/归档：直接告诉模型（list_tasks / select_task / archive_task）。')
   const humanText = lines.join('\n')
-  const payload = buildTaskPayload(active, boundId, archived, root)
+  const payload = buildTaskPayload(active, boundId, archived, root, team)
   return { kind: 'success', text: fencedJson(humanText, payload) }
 }
 

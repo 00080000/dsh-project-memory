@@ -260,6 +260,73 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* —— 只读团队页 —— */
+.teamPage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.teamDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-dimmed, #999);
+}
+.teamDot[data-status="in_progress"] { background: var(--dsw-alias-button-primary-fill, #3a6ef5); }
+.teamDot[data-status="completed"] { background: var(--dsw-alias-state-success-label, #2f855a); }
+.teamDot[data-blocked="true"] { background: var(--dsw-alias-state-warn-label, #b7791f); }
+.teamDescription {
+  margin: 0;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.teamMetaLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  margin-bottom: 8px;
+}
+.teamTokens { display: flex; flex-wrap: wrap; gap: 4px; }
+.teamToken {
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.1));
+  color: var(--dsw-alias-label-secondary);
+}
+.teamMemory {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.teamMemoryItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+}
+.teamMemoryTitle { min-width: 0; word-break: break-word; }
+.teamMemoryMore,
+.teamMemoryEmpty {
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .stepsList {
   list-style: none;
   margin: 0;

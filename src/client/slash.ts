@@ -7,6 +7,7 @@ import type { ComponentType } from 'react'
 import { translatorFor, type Translator } from './i18n.ts'
 import type { PanelView } from './task-ui-store.ts'
 import { IconChecklistOutline16, IconGlobeOutline16, IconLightOutline16 } from './icons.ts'
+import { taskDataStore } from './task-data-store.ts'
 
 /** 源的稳定标识：同一 trigger 内唯一，重复注册会抛错。 */
 export const SLASH_SOURCE_NAME = 'project-memory'
@@ -39,6 +40,13 @@ const ROWS: readonly SlashRow[] = [
     icon: IconChecklistOutline16,
     match: ['tasks', 'task'],
     view: 'task',
+  },
+  {
+    labelKey: 'view.team',
+    descriptionKey: 'slash.team-desc',
+    icon: IconChecklistOutline16,
+    match: ['team', 'agent', 'agents'],
+    view: 'team',
   },
   {
     labelKey: 'view.project',
@@ -75,7 +83,10 @@ export interface SlashSourceDeps {
 export function buildSlashCandidates(t: Translator, req: any): readonly Record<string, unknown>[] {
   if (req?.position !== undefined && req.position !== 'leading') return []
   const query = typeof req?.query === 'string' ? req.query.trim().toLowerCase() : ''
-  const rows = ROWS.map((row) => {
+  const teamAvailable = Boolean(taskDataStore.getSnapshot().team?.available)
+  const rows = ROWS
+    .filter((row) => row.view !== 'team' || teamAvailable)
+    .map((row) => {
     const title = t(row.labelKey)
     return {
       name: title,

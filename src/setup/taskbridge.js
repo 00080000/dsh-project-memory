@@ -300,9 +300,23 @@ export function onSessionEvent(config, session, event, meta, ctx) {
         record.teamTaskStatus = status
         changed = true
       }
-      const owner = typeof snapshot.ownerName === 'string' ? snapshot.ownerName : null
-      if (owner && record.teamOwnerName !== owner) {
-        record.teamOwnerName = owner
+      const owner = typeof snapshot.ownerName === 'string' && snapshot.ownerName
+        ? snapshot.ownerName
+        : typeof snapshot.ownerId === 'string' && snapshot.ownerId
+          ? snapshot.ownerId
+          : null
+      // 当前 owner 会被宿主 release/reassign 清掉；最后 owner 要留着，团队页才有“最后 owner”可显示。
+      if (owner) {
+        if (record.teamLastOwnerName !== owner) {
+          record.teamLastOwnerName = owner
+          changed = true
+        }
+        if (record.teamOwnerName !== owner) {
+          record.teamOwnerName = owner
+          changed = true
+        }
+      } else if (record.teamOwnerName !== undefined) {
+        record.teamOwnerName = undefined
         changed = true
       }
       const scopes = Array.isArray(snapshot.writeScopes) ? snapshot.writeScopes.filter((p) => typeof p === 'string') : null

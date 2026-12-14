@@ -9,6 +9,7 @@ import { resolveRoute } from '../llm-route.js'
 import { fencedJson, invocationContext } from './invocation.js'
 import { recheckTeamAnchor, taskVisibility, taskVisibleTo } from '../setup/team-task.js'
 import { STEP_STATUSES, sortTasksByRecency, stepContent, stepProgress, stepStatus } from '../util/task-view.js'
+import { buildTeamView } from '../team-view.js'
 
 /**
  * 团队任务的步骤不是本地数据：锚点只存任务级记忆，步骤属于宿主团队任务板。
@@ -43,14 +44,17 @@ function restAfter(raw, n) {
 function withTaskSnapshot(config, cwd, sid, store, note, exec = null) {
   // 快照会写进会话历史：团队锚点只保留本会话可见的那些（与 /tasks 同一判据）。
   const visible = exec ? taskVisibility(exec) : null
-  const tasks = visible ? store.getTasks().filter(visible) : store.getTasks()
-  const active = sortTasksByRecency(tasks.filter((t) => !t.archived))
-  const archived = tasks.length - active.length
+  const allTasks = visible ? store.getTasks().filter(visible) : store.getTasks()
+  const localTasks = allTasks.filter((task) => !task.teamTaskId)
+  const active = sortTasksByRecency(localTasks.filter((t) => !t.archived))
+  const archived = localTasks.filter((t) => t.archived).length
   const boundId = sid ? store.getBoundTaskId(sid) : null
+  const team = buildTeamView({ store, agent: exec?.agent || null, boundTaskId: boundId })
   const root = projectRootFor(cwd, config)
-  const human = `项目 ${root}\n${note}\n任务: ${active.length} 套${archived ? `（归档 ${archived}）` : ''}`
+  const teamNote = team?.available ? `；团队任务 ${team.totals.tasks} 套在「团队」页` : ''
+  const human = `项目 ${root}\n${note}\n任务: ${active.length} 套${archived ? `（归档 ${archived}）` : ''}${teamNote}`
     + (store.lastSaveOk === false ? '\n⚠ tasks.json 未落盘（权限/磁盘/锁）；内存已变更，退出前会重试。' : '')
-  const payload = buildTaskPayload(active, boundId, archived, root)
+  const payload = buildTaskPayload(active, boundId, archived, root, team)
   return { kind: 'success', text: fencedJson(human, payload) }
 }
 

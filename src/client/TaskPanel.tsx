@@ -20,6 +20,7 @@ import { useTaskData, useTaskDataActions, parseTaskPayloadText } from './task-da
 import { useTaskUI, useTaskUIActions, PANEL_VIEWS } from './task-ui-store.ts'
 import { MiniBar, TaskCard } from './TaskComponents.tsx'
 import { MemoryView, invalidateInsightCache, type InsightScope } from './MemoryView.tsx'
+import { TeamViewPage } from './TeamView.tsx'
 import { TASK_PAGE_SIZE, TASK_PREFETCH_MARGIN, nextTaskCount } from './task-window.js'
 import { pickSessionId } from './session-id.js'
 import css from './TaskPanel.module.css'
@@ -87,18 +88,24 @@ function TaskPanelView({ ctx }: { ctx: any }) {
   const uiActions = useTaskUIActions()
   // 视图页同样落在 UI store：`/` 菜单的三行是"打开某一页"，它们必须能从这个组件外面切页。
   const view = ui.view
+  const teamAvailable = Boolean(data.team?.available)
+  // 没有团队任务时把「团队」从循环里摘掉，不让用户翻到一个永远空着的死页。
+  const availableViews = VIEW_CYCLE.filter((item) => item !== 'team' || teamAvailable)
   const cycleView = () => {
-    const i = VIEW_CYCLE.indexOf(view)
-    uiActions.setView(VIEW_CYCLE[(i + 1) % VIEW_CYCLE.length])
+    const i = availableViews.indexOf(view)
+    uiActions.setView(availableViews[(i + 1) % availableViews.length])
   }
   const viewTitle =
     view === 'task' ? t('panel.title')
-      : view === 'global' ? t('view.global')
-        : t('view.project')
+      : view === 'team' ? t('team.title')
+        : view === 'global' ? t('view.global')
+          : t('view.project')
 
   const tasks = Array.isArray(data.tasks) ? data.tasks : []
-  const activeTasks = tasks.filter((task) => !task.archived)
+  // 团队任务只进「团队」页；工作流页保持本地任务清单的单一语义。
+  const activeTasks = tasks.filter((task) => !task.archived && !task.teamTaskId)
   const boundTask = data.boundTaskId ? tasks.find((task) => task.id === data.boundTaskId) ?? null : null
+  const boundTeamTask = data.team?.tasks.find((task) => task.current) ?? null
   // 渐进渲染：首屏一批卡，滚到列表底部由哨兵放出下一批。数据本来就在 `/tasks` 载荷里
   // （单任务的步骤/文件已由服务端截断），这里控的是 DOM 数量，不是请求。
   const [shownCount, setShownCount] = useState(TASK_PAGE_SIZE)
@@ -111,7 +118,14 @@ function TaskPanelView({ ctx }: { ctx: any }) {
     if (requestSessionId !== sessionIdRef.current) return false
     const parsed = parseTaskPayloadText(text)
     if (!parsed) return false
-    dataActions.setTasks({ tasks: parsed.tasks, boundTaskId: parsed.boundId, archivedCount: parsed.archived, root: parsed.root, sessionId })
+    dataActions.setTasks({
+      tasks: parsed.tasks,
+      team: parsed.team ?? null,
+      boundTaskId: parsed.boundId,
+      archivedCount: parsed.archived,
+      root: parsed.root,
+      sessionId,
+    })
     setSyncedAt(Date.now())
     setSyncError(null)
     return true
@@ -277,6 +291,13 @@ function TaskPanelView({ ctx }: { ctx: any }) {
     refreshRef.current()
   }, [ui.closed, ui.view, sessionId])
 
+  // 团队页只有在数据回来后才确定“有没有内容”。用户上次停在团队页、这次团队已清空时，
+  // 等首份 /tasks 落地再退回工作流页；首份数据之前先保持原页，避免闪一下。
+  useEffect(() => {
+    if (ui.closed || view !== 'team' || !data.lastUpdate || teamAvailable) return
+    uiActions.setView('task')
+  }, [ui.closed, view, data.lastUpdate, teamAvailable, uiActions])
+
   // 换会话回到首屏；同一会话里的动作刷新不收回已放的批次（用户滚到哪就停在哪）。
   useEffect(() => {
     setShownCount(TASK_PAGE_SIZE)
@@ -307,11 +328,15 @@ function TaskPanelView({ ctx }: { ctx: any }) {
 
   // 折叠态：迷你条
   if (ui.minimized) {
-    const label = boundTask
-      ? `${t('minibar.current')}: ${boundTask.title}`
-      : activeTasks.length > 0
-        ? `${t('minibar.current')}: ${activeTasks.length} ${t('minibar.tasks')}`
-        : t('minibar.no-task')
+    const label = boundTeamTask
+      ? `${t('team.title')}: ${boundTeamTask.subject || boundTeamTask.id}`
+      : boundTask
+        ? `${t('minibar.current')}: ${boundTask.title}`
+        : activeTasks.length > 0
+          ? `${t('minibar.current')}: ${activeTasks.length} ${t('minibar.tasks')}`
+          : teamAvailable
+            ? `${t('team.title')}: ${data.team?.totals.tasks ?? 0} ${t('minibar.tasks')}`
+            : t('minibar.no-task')
     return (
       <MiniBar
         label={label}
@@ -362,7 +387,7 @@ function TaskPanelView({ ctx }: { ctx: any }) {
             size="sm"
             onClick={cycleView}
             aria-label={t('view.cycle')}
-            title={showHints ? `${t('view.cycle')}（${view} → ${VIEW_CYCLE[(VIEW_CYCLE.indexOf(view) + 1) % VIEW_CYCLE.length]}）` : undefined}
+            title={showHints ? `${t('view.cycle')}（${view} → ${availableViews[(availableViews.indexOf(view) + 1) % availableViews.length]}）` : undefined}
           >
             {/* lucide notebook-tabs（视图循环图标） */}
             <svg
@@ -433,12 +458,20 @@ function TaskPanelView({ ctx }: { ctx: any }) {
       {!sessionId && service(ctx, 'sessions') !== undefined && <div className={css.notice}>{t('panel.no-session')}</div>}
       {syncError && <div className={css.notice}>{t('panel.sync-failed')}: {syncError}</div>}
 
-      {view !== 'task' ? (
+      {view === 'team' ? (
+        <TeamViewPage team={data.team} t={t} />
+      ) : view !== 'task' ? (
         <MemoryView ctx={ctx} sessionId={sessionId} scope={view as InsightScope} root={data.root ?? null} boundTaskId={data.boundTaskId} showHints={showHints} t={t} />
       ) : activeTasks.length === 0 ? (
         <div className={css.emptyState}>
           <p className={css.emptyTitle}>{t('panel.empty')}</p>
           <p className={css.emptyDesc}>{t('panel.empty-desc')}</p>
+          {teamAvailable && <p className={css.emptyDesc}>{t('team.localEmpty')}</p>}
+          {teamAvailable && (
+            <Button variant="outline" size="sm" onClick={() => uiActions.setView('team')}>
+              {t('view.team')}
+            </Button>
+          )}
           {syncing && <p className={css.syncHint}>{t('panel.syncing')}</p>}
         </div>
       ) : (

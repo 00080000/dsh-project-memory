@@ -38,12 +38,46 @@ export interface Task {
   teamTaskId?: string
 }
 
+export interface TeamTaskInsight {
+  id: string
+  kind: string
+  title: string
+}
+
+export interface TeamTaskRow {
+  id: string
+  subject: string
+  description: string
+  status: 'pending' | 'in_progress' | 'completed'
+  ownerName: string | null
+  lastOwnerName: string | null
+  lastActiveAt: string | null
+  ready: boolean
+  blockedBy: string[]
+  writeScopes: string[]
+  memoryCount: number
+  memoryTruncated?: boolean
+  insights: TeamTaskInsight[]
+  anchorId: string | null
+  current: boolean
+}
+
+export interface TeamViewData {
+  enabled: boolean
+  degraded: boolean
+  available: boolean
+  counts: { pending: number; in_progress: number; completed: number }
+  totals: { tasks: number; insights: number }
+  tasks: TeamTaskRow[]
+}
+
 export interface TaskPayload {
   tasks: Task[]
   boundId: string | null
   archived: number
   /** 项目根。旧宿主没有这个键（null）：跨标签页同步在未知根时退回"只按会话"处理。 */
   root?: string | null
+  team?: TeamViewData | null
 }
 
 export function parseTaskPayloadText(text?: string | null): TaskPayload | null {
@@ -64,6 +98,7 @@ export function parseTaskPayloadText(text?: string | null): TaskPayload | null {
       boundId: data.boundId ?? null,
       archived: data.archived ?? 0,
       root: payloadRoot(data.root),
+      team: data.team && typeof data.team === 'object' && Array.isArray(data.team.tasks) ? data.team : null,
     }
   } catch {
     return null
@@ -72,6 +107,7 @@ export function parseTaskPayloadText(text?: string | null): TaskPayload | null {
 
 interface TaskDataState {
   tasks: Task[]
+  team: TeamViewData | null
   boundTaskId: string | null
   archivedCount: number
   /** 这份数据的项目根：广播按它做作用域，避免多项目标签页互相覆盖。 */
@@ -91,6 +127,7 @@ const SYNC_CHANNEL = typeof window !== 'undefined' && typeof BroadcastChannel !=
 
 let dataState: TaskDataState = {
   tasks: [],
+  team: null,
   boundTaskId: null,
   archivedCount: 0,
   root: null,
@@ -107,6 +144,7 @@ function setDataState(next: TaskDataState | ((prev: TaskDataState) => TaskDataSt
   const patch = typeof next === 'function' ? next(dataState) : next
   dataState = {
     tasks: Array.isArray(patch?.tasks) ? patch.tasks : [],
+    team: patch?.team && typeof patch.team === 'object' ? patch.team : null,
     boundTaskId: patch?.boundTaskId ?? null,
     archivedCount: typeof patch?.archivedCount === 'number' ? patch.archivedCount : 0,
     root: payloadRoot(patch?.root),
@@ -119,6 +157,7 @@ function setDataState(next: TaskDataState | ((prev: TaskDataState) => TaskDataSt
 
 function broadcastDataUpdate(
   tasks: Task[],
+  team: TeamViewData | null,
   archivedCount: number,
   root: string | null,
   boundTaskId: string | null,
@@ -130,6 +169,7 @@ function broadcastDataUpdate(
     type: 'PROJECT_TASKS_UPDATED',
     payload: {
       tasks: Array.isArray(tasks) ? tasks : [],
+      team,
       archivedCount,
       root,
       boundTaskId,
@@ -143,7 +183,7 @@ if (SYNC_CHANNEL) {
   SYNC_CHANNEL.onmessage = (event) => {
     const msg = event.data
     if (msg?.type !== 'PROJECT_TASKS_UPDATED' || !msg.payload) return
-    const { tasks, archivedCount, root, boundTaskId, sessionId, sentAt } = msg.payload
+    const { tasks, team, archivedCount, root, boundTaskId, sessionId, sentAt } = msg.payload
     // 频道名是固定的（同一浏览器同源的所有 dsh 页面共用一个），所以**必须**按项目根过滤：
     // 否则在 A 项目点一下刷新，B 项目的标签页面板就被贴上 A 的任务列表（而它还保留自己的
     // boundTaskId，看起来像"绑定丢了"）。两侧都已知根且不同 → 丢弃；本页还不知道根（还没
@@ -154,6 +194,8 @@ if (SYNC_CHANNEL) {
     setDataState(prev => ({
       ...prev,
       tasks: Array.isArray(tasks) ? tasks : [],
+      // 旧版 broadcaster 没有 team 字段：保留本页已有的团队视图，别把新页面清空。
+      team: team === undefined ? prev.team : (team && typeof team === 'object' ? team : null),
       archivedCount: typeof archivedCount === 'number' ? archivedCount : prev.archivedCount,
       // 只在同一会话内同步绑定：同项目不同会话的任务列表可以共享，绑定不能互相覆盖。
       ...(sessionId && prev.sessionId && sessionId === prev.sessionId
@@ -176,12 +218,14 @@ export const taskDataStore = {
   actions: {
     setTasks(payload: {
       tasks: Task[]
+      team?: TeamViewData | null
       boundTaskId: string | null
       archivedCount: number
       root?: string | null
       sessionId?: string | null
     }): void {
       const nextTasks = payload.tasks || []
+      const nextTeam = payload.team === undefined ? dataState.team : (payload.team ?? null)
       const nextArchived = payload.archivedCount ?? 0
       const nextRoot = payloadRoot(payload.root)
       // 未提供 sessionId 的调用点（命令节点）不能把已有会话清空，否则绑定同步被顺手关掉。
@@ -191,6 +235,7 @@ export const taskDataStore = {
       const sentAt = Date.now()
       setDataState({
         tasks: nextTasks,
+        team: nextTeam,
         boundTaskId: payload.boundTaskId ?? null,
         archivedCount: nextArchived,
         root: nextRoot,
@@ -198,11 +243,12 @@ export const taskDataStore = {
         lastSyncAt: sentAt,
         lastUpdate: sentAt,
       })
-      broadcastDataUpdate(nextTasks, nextArchived, nextRoot, payload.boundTaskId ?? null, nextSession, sentAt)
+      broadcastDataUpdate(nextTasks, nextTeam, nextArchived, nextRoot, payload.boundTaskId ?? null, nextSession, sentAt)
     },
     reset(): void {
       setDataState({
         tasks: [],
+        team: null,
         boundTaskId: null,
         archivedCount: 0,
         root: null,
