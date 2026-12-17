@@ -9,6 +9,23 @@ import os from 'node:os'
 import path from 'node:path'
 import { sessionWorkingDir } from './session-dir.js'
 
+/**
+ * 去掉 Win32 扩展长度命名空间前缀，得到同一路径的普通写法：
+ * `\\?\D:\work\a` → `D:\work\a`，`\\?\UNC\server\share` → `\\server\share`。
+ *
+ * `path.toNamespacedPath()` 是 Node 处理超长路径的标准写法，但带前缀的字符串在所有字符串
+ * 比较与 `path.parse()` 里都是另一条路径：会绕过 roots.deny / exclude / 内置名单，也会被
+ * 引用归一当成项目外路径。只处理盘符与 UNC 两种可识别的形式，`\\?\Volume{…}` 原样保留。
+ */
+export function stripWindowsNamespace(value, platform = process.platform) {
+  if (platform !== 'win32' || typeof value !== 'string') return value
+  if (!/^(?:\\\\\?\\|\/\/\?\/)/.test(value)) return value
+  const rest = value.slice(4)
+  if (/^UNC[\\/]/i.test(rest)) return `${value.slice(0, 2)}${rest.slice(4)}`
+  if (/^[A-Za-z]:[\\/]/.test(rest)) return rest
+  return value
+}
+
 /** Windows 上杀毒/索引/备份会瞬时占用的错误码：只有这些值得原样重试（见 retryTransient）。 */
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
@@ -424,6 +441,7 @@ export function assertReadableFile(filePath, maxFileSizeMb) {
   if (typeof filePath !== 'string' || !filePath) {
     throw new Error('file_path must be a non-empty string')
   }
+  filePath = stripWindowsNamespace(filePath)
   let stats
   try {
     accessSync(filePath, constants.R_OK)
@@ -449,6 +467,7 @@ const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/
  * `requested` 只用于在报错里点明"这看起来是 Windows 路径"。
  */
 export function assertIndexRoot(root, requested = root) {
+  root = stripWindowsNamespace(root)
   let stats
   try {
     stats = statSync(root)
@@ -521,14 +540,21 @@ const DEFAULT_IGNORE = new Set([
   '.git', 'node_modules', 'dist', 'build', '.next', 'venv', '.venv',
   '__pycache__', '.idea', '.vscode', '.dsh-project-memory', '.cache',
   'coverage', '.turbo', 'target', 'vendor', 'third_party', 'thirdparty', 'obj',
-  'Library', 'Applications', 'Cellar', 'Caskroom', 'Frameworks', 'DerivedData',
-  'Pods', 'bower_components', 'jspm_packages', 'logs',
+  'library', 'applications', 'cellar', 'caskroom', 'frameworks', 'deriveddata',
+  'pods', 'bower_components', 'jspm_packages', 'logs',
 ])
+
+/** Windows / macOS 的目录名大小写不敏感：`NODE_MODULES` 或 `Build` 仍是同一个忽略目录。 */
+const FOLD_IGNORED_DIR_NAMES = process.platform === 'win32' || process.platform === 'darwin'
+
+function isIgnoredDirName(name, ignoreNames = DEFAULT_IGNORE) {
+  return ignoreNames.has(name) || (FOLD_IGNORED_DIR_NAMES && ignoreNames.has(String(name).toLowerCase()))
+}
 
 /** 项目相对路径是否落在默认忽略目录下；只查目录段（根下的 `build` 文件仍收）。 */
 export function isDefaultIgnoredRel(rel) {
   const segs = String(rel || '').split(/[\\/]/)
-  return segs.slice(0, -1).some((seg) => DEFAULT_IGNORE.has(seg))
+  return segs.slice(0, -1).some((seg) => isIgnoredDirName(seg))
 }
 
 /** git 清单可疑为空 / git 不可用：每个根只告警一次。 */
@@ -574,6 +600,7 @@ export function hasOwnStore(dir, memoryDirName) {
  * BFS、限深 3 层、最多列 8 个、最多看 300 个目录，且不往已知的子根里下探。
  */
 export function nestedStoreRoots(root, memoryDirName, { maxDepth = 3, maxEntries = 8, maxVisited = 300 } = {}) {
+  root = stripWindowsNamespace(root)
   const found = []
   const queue = [[root, 0]]
   let visited = 0
@@ -589,7 +616,7 @@ export function nestedStoreRoots(root, memoryDirName, { maxDepth = 3, maxEntries
     for (const entry of entries) {
       if (found.length >= maxEntries) break
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-      if (DEFAULT_IGNORE.has(entry.name)) continue
+      if (isIgnoredDirName(entry.name)) continue
       const full = path.join(dir, entry.name)
       if (hasOwnStore(full, memoryDirName)) {
         found.push(full)
@@ -678,6 +705,7 @@ function realRootOf(root) {
 }
 
 export function walkDir(root, opts = {}) {
+  root = stripWindowsNamespace(root)
   const ignoreNames = opts.ignoreNames || DEFAULT_IGNORE
   const maxFiles = Number.isFinite(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : Infinity
   const maxDepth = Number.isFinite(opts.maxDepth) && opts.maxDepth > 0 ? opts.maxDepth : Infinity
@@ -690,12 +718,13 @@ export function walkDir(root, opts = {}) {
   const skipped = []
   const unreadable = []
   const rootReal = realRootOf(root)
-  const stack = [[root, 0]]
+  const checkPhysical = policy.exclude.length > 0
+  const stack = [[root, 0, checkPhysical ? rootReal : null]]
   let capped = false
   let truncated = false
   let hitFileCap = false
   while (stack.length) {
-    const [dir, depth] = stack.pop()
+    const [dir, depth, dirReal] = stack.pop()
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -711,9 +740,14 @@ export function walkDir(root, opts = {}) {
       if (entry.name.startsWith('.')) continue
       const full = path.join(dir, entry.name)
       const kind = direntKind(entry, full)
+      // root 本身可以是 junction / 符号链接（或路径中经过一个）：词法路径与 `roots.exclude`
+      // 里配置的真实路径会对不上。按已解开的 rootReal 并行推一份真实路径（非链接目录的后代
+      // 只需拼接名字，不再逐项 realpath），确保从别名进入照样受 exclude 约束。
+      const physical = dirReal === null ? null : path.join(dirReal, entry.name)
+      const excluded = excludedEntryForAbs(full, policy) || (physical !== null && excludedEntryForAbs(physical, policy))
       if (kind === 'dir') {
-        if (ignoreNames.has(entry.name)) continue
-        if (excludedEntryForAbs(full, policy)) continue
+        if (isIgnoredDirName(entry.name, ignoreNames)) continue
+        if (excluded) continue
         if (nestedStoreName && hasOwnStore(full, nestedStoreName)) {
           skipped.push(full)
           continue
@@ -723,7 +757,7 @@ export function walkDir(root, opts = {}) {
           capped = true
           continue
         }
-        stack.push([full, depth + 1])
+        stack.push([full, depth + 1, physical])
       } else {
         // 非常规文件（FIFO / 设备 / 套接字）会让同步读永久阻塞，根外符号链接会把根外内容
         // 读进 store —— 两者都不收；`readFileSync` 都分辨不出来，只能在扫描期排除。
@@ -735,7 +769,7 @@ export function walkDir(root, opts = {}) {
         } else if (kind !== 'file') {
           continue
         }
-        if (excludedEntryForAbs(full, policy)) continue
+        if (excluded) continue
         // 目录链接在 Dirent 里也是 `!isDirectory()`：当文件收下会读成 EISDIR。git 分支已按
         // isFile() 过滤，这里同口径；只 stat 链接项本身。
         if (entry.isSymbolicLink()) {
@@ -849,6 +883,7 @@ function nestedStoreDirsFor(root, rels, memoryDirName) {
  * @returns {{files: string[], truncated: boolean, capped: boolean, skipped: string[], unreadable: string[]}}
  */
 export function listProjectFiles(root, opts = {}) {
+  root = stripWindowsNamespace(root)
   const policy = resolveRootPolicy(opts.policy || opts.config)
   const listed = opts.gitAware === false ? null : gitListedFiles(root)
   const workTree = findGitWorkTree(root)
@@ -890,7 +925,8 @@ export function listProjectFiles(root, opts = {}) {
     const abs = path.join(root, rel)
     // 与 walkDir 同一判据：exclude 是子树级前缀。必须在 maxDepth 之前——被排除文件不该把
     // 扫描标成 truncated（否则本轮不清理"未见到的旧条目"）。
-    if (excludedEntryForAbs(abs, policy)) continue
+    if (excludedEntryForAbs(abs, policy)
+      || (policy.exclude.length > 0 && excludedEntryForAbs(path.join(rootReal, rel), policy))) continue
     // 文件的“目录深度”是 segs.length - 1；walkDir 的 maxDepth 也按目录层数计，
     // 此前用 segs.length 会让 git 分支少收浅一层，并在同一棵树上报不同的 capped。
     if (segs.length - 1 > maxDepth) {
@@ -1012,7 +1048,7 @@ export function isSupportedCode(ext) {
 }
 
 export function relativePath(root, filePath) {
-  return path.relative(root, filePath).split(path.sep).join('/')
+  return path.relative(stripWindowsNamespace(root), stripWindowsNamespace(filePath)).split(path.sep).join('/')
 }
 
 /**
@@ -1037,12 +1073,20 @@ export function isHiddenPath(relOrAbs) {
 export function normalizeCitationFiles(files, root) {
   const kept = []
   const dropped = []
-  const base = typeof root === 'string' && root.trim() ? path.resolve(root) : null
+  const base = typeof root === 'string' && root.trim()
+    ? path.resolve(stripWindowsNamespace(root))
+    : null
   for (const raw of Array.isArray(files) ? files : []) {
     if (typeof raw !== 'string') continue
-    const value = raw.trim().replace(/\\/g, '/')
+    const value = stripWindowsNamespace(raw.trim()).replace(/\\/g, '/')
     if (!value) continue
     const looksAbsolute = value.startsWith('/') || /^[A-Za-z]:\//.test(value)
+    // `C:outside.md` 是盘符相对路径（按该盘的当前目录解析），不是项目相对路径，也不是可安全
+    // 比较的绝对路径。在 Windows 上直接拒绝，避免它碰巧落到项目内时被收进来、项目外才丢。
+    if (process.platform === 'win32' && /^[A-Za-z]:/.test(value) && !/^[A-Za-z]:\//.test(value)) {
+      dropped.push(raw)
+      continue
+    }
     // Windows 盘符路径在 POSIX 上 `path.isAbsolute()` 是 false：不能把它当项目内相对路径
     // 落成 `C:/...`（那会生成一个永远不存在的引用）。真正的 POSIX 绝对路径仍走下面的
     // base/relative 判定，项目外的照常丢弃。
@@ -1074,6 +1118,7 @@ export function normalizeCitationFiles(files, root) {
 }
 
 export function storeKey(rel, platform = process.platform) {
+  if (platform === 'win32') rel = stripWindowsNamespace(rel, platform)
   return platform === 'win32' || platform === 'darwin' ? rel.toLowerCase() : rel
 }
 
@@ -1087,9 +1132,25 @@ function defaultMemoryDirWarning(value) {
   if (warnedMemoryDir.has(value)) return
   warnedMemoryDir.add(value)
   console.warn(
-    `[dsh-project-memory] memoryDir ${JSON.stringify(value)} must stay inside the project root; `
+    `[dsh-project-memory] memoryDir ${JSON.stringify(value)} must be a safe relative directory inside the project root; `
     + `using ${DEFAULT_MEMORY_DIR} instead.`,
   )
+}
+
+/**
+ * Windows 的目录名限制。`path.isAbsolute()` 拦不住 `C:foo`（盘符相对路径）、`foo:bar`（NTFS
+ * 备用数据流），`CON` / `NUL.txt` 等保留设备名也会让 store 落到 Explorer、git 与部分 fs API
+ * 访问方式不一致的位置；尾随点/空格则会被 Win32 静默改写。这些在 POSIX 上是合法名字，故只在
+ * win32 判定。
+ */
+function isUnsafeWindowsMemoryDirName(value) {
+  if (/[:*?"<>|\x00-\x1f]/.test(value)) return true
+  for (const seg of value.split(/[\\/]+/)) {
+    if (!seg) continue
+    if (/[ .]$/.test(seg)) return true
+    if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(seg)) return true
+  }
+  return false
 }
 
 /**
@@ -1100,7 +1161,7 @@ function defaultMemoryDirWarning(value) {
  * 含 `..` 段（`a/../b`）、绝对路径（POSIX `/x`、Windows `C:\\x`）。嵌套目录（`a/b`）仍允许——
  * 它仍在根内。空串的兜底在这里收口，`memoryRootFor()` 与 `memoryDirName()` 不再各写一遍。
  */
-export function safeMemoryDirName(raw, warn = defaultMemoryDirWarning) {
+export function safeMemoryDirName(raw, warn = defaultMemoryDirWarning, platform = process.platform) {
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (!value) return DEFAULT_MEMORY_DIR
   if (
@@ -1108,6 +1169,7 @@ export function safeMemoryDirName(raw, warn = defaultMemoryDirWarning) {
     || path.isAbsolute(value)
     || WINDOWS_ABSOLUTE_PATH.test(value)
     || value.split(/[\\/]+/).includes('..')
+    || (platform === 'win32' && isUnsafeWindowsMemoryDirName(value))
   ) {
     warn(value)
     return DEFAULT_MEMORY_DIR
@@ -1309,7 +1371,7 @@ function normalizeRootPolicyEntries(list, field, { platform, pathApi, home, warn
     }
     const value = raw.trim()
     if (!value) continue
-    const expanded = expandHomeEntry(value, home, pathApi)
+    const expanded = stripWindowsNamespace(expandHomeEntry(value, home, pathApi), platform)
     if (expanded === null) {
       warnRootPolicyOnce(
         `home:${field}:${value}`,
@@ -1451,6 +1513,45 @@ function physicalKey(abs, policy) {
   }
 }
 
+/**
+ * 解析可能已被删除（或暂时不存在）的路径的物理键：从自己开始向上找到第一个能 realpath 的
+ * 祖先，再把剩余段接回去。用于清理已删除文件时的 exclude 判定——否则经 junction 索引过、
+ * 后来删掉的文件会留下无法被 `roots.exclude` 清理的旧条目。
+ */
+function realPathMaybeMissing(abs) {
+  let current = path.resolve(abs)
+  const suffix = []
+  for (;;) {
+    try {
+      const real = realpathSync(current)
+      return suffix.length ? path.join(real, ...suffix) : real
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) return null
+      suffix.unshift(path.basename(current))
+      current = parent
+    }
+  }
+}
+
+function physicalKeyMaybeMissing(abs, policy) {
+  if (policy.platform !== process.platform || policy.pathApi !== path) return null
+  const real = realPathMaybeMissing(abs)
+  return real === null ? null : storeKey(real, policy.platform)
+}
+
+/**
+ * 物理路径身份键：在大小写归一之前先用 realpath 解开 junction / 目录符号链接（不存在的尾部
+ * 通过最近存在的祖先拼接）。用于 watch 根、进程内 store 缓存和 global store 的别名判定：
+ * Windows junction（pnpm、mklink /J）与 POSIX 符号链接访问的是同一个目录，不能各持一份内存状态。
+ */
+export function canonicalPathKey(input, platform = process.platform) {
+  const abs = path.resolve(stripWindowsNamespace(input, platform))
+  if (platform !== process.platform) return storeKey(abs, platform)
+  const real = realPathMaybeMissing(abs) ?? abs
+  return storeKey(real, platform)
+}
+
 /** `parent` 是否等于 `child` 或它的祖先（按路径分隔符，含子树）。 */
 function isInsideKey(parentKey, childKey, sep) {
   if (parentKey === childKey) return true
@@ -1482,11 +1583,16 @@ export function excludedEntryForPath(filePath, configOrPolicy, opts) {
   const policy = resolveRootPolicy(configOrPolicy, opts)
   let abs
   try {
-    abs = policy.pathApi.resolve(filePath)
+    abs = policy.pathApi.resolve(stripWindowsNamespace(filePath, policy.platform))
   } catch {
     return null
   }
-  return excludedEntryForAbs(abs, policy)
+  const lexical = excludedEntryForAbs(abs, policy)
+  if (lexical || policy.exclude.length === 0) return lexical
+  // `roots.exclude` 的路径按真实落盘位置比较：Windows 的 junction（以及 POSIX 的目录
+  // 符号链接）不要求特权，别名只是同一目录的另一种写法，不能借它把被排除的文件写进记忆。
+  const physical = physicalKeyMaybeMissing(abs, policy)
+  return physical === null ? null : excludedEntryForAbs(physical, policy)
 }
 
 /** 文案用的「为什么是它」。 */
@@ -1526,6 +1632,7 @@ export function rootRejection(root, configOrPolicy, opts) {
   if (typeof root !== 'string' || !root) {
     return { kind: 'invalid', field: null, entry: null, reason: 'not a usable directory path' }
   }
+  root = stripWindowsNamespace(root, policy.platform)
   let abs
   try {
     abs = policy.pathApi.resolve(root)
@@ -1646,8 +1753,10 @@ export function assertSafeRoot(root, { requested = root, allowUnsafe = false, co
 export function resolveIndexRoot(exec, explicitRoot) {
   // 会话当前工作目录：0.2.1+ 读 workingDirectory 投影（cd 后会变），老宿主回退 header.cwd。
   const sessionCwd = sessionWorkingDir(exec?.agent?.session, { agent: exec?.agent })
-  const base = sessionCwd ? path.resolve(sessionCwd) : path.resolve(process.cwd())
-  if (explicitRoot && String(explicitRoot).trim()) return path.resolve(base, String(explicitRoot))
+  const base = path.resolve(stripWindowsNamespace(sessionCwd || process.cwd()))
+  if (explicitRoot && String(explicitRoot).trim()) {
+    return path.resolve(base, stripWindowsNamespace(String(explicitRoot)))
+  }
   return base
 }
 
@@ -1690,7 +1799,7 @@ export function hasProjectMarker(dir) {
 }
 
 function isInside(parent, child) {
-  const rel = path.relative(parent, child)
+  const rel = path.relative(stripWindowsNamespace(parent), stripWindowsNamespace(child))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
@@ -1713,7 +1822,7 @@ function longestRootContaining(roots, absPath) {
 
 function resolveDir(dir) {
   try {
-    return path.resolve(dir)
+    return path.resolve(stripWindowsNamespace(dir))
   } catch {
     return null
   }
@@ -1779,11 +1888,11 @@ export function findProjectRootWithSource(filePath, opts = {}) {
     : (dir) => rootRejection(dir, policy) !== null
   let abs
   try {
-    abs = path.resolve(filePath)
+    abs = path.resolve(stripWindowsNamespace(filePath, policy.platform))
   } catch {
     return { root: null, source: null }
   }
-  if (excludedEntryForAbs(abs, policy)) return { root: null, source: null }
+  if (excludedEntryForPath(abs, policy)) return { root: null, source: null }
   const explicit = longestRootContaining(opts.extraRoots || [], abs)
   if (explicit) {
     return isUnsafe(explicit) ? { root: null, source: null } : { root: explicit, source: ROOT_SOURCES.EXTRA }

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { normalizedTokenOverlap, findBestOverlapMatch, insightMatchText } from './similarity.js'
-import { LOCK_RETRY_DELAYS, acquireDirLock, readJsonFile, storeKey, writeJsonAtomic } from './util/fs.js'
+import { LOCK_RETRY_DELAYS, acquireDirLock, canonicalPathKey, readJsonFile, writeJsonAtomic } from './util/fs.js'
 import { debugPersistence } from './util/persist.js'
 import { trackDirty, untrackDirty } from './util/flush.js'
 import { backfillDerivedTriggers, deriveTrigger } from './readiness.js'
@@ -565,7 +565,7 @@ export class GlobalStore {
     // 与 ProjectMemoryStore 的 storeCache 同语义，这里只按路径缓存。
     // Windows/macOS 大小写不敏感：同一个 global.json 的两种写法不能并存两个实例。
     // 项目 store 已有同名归一（storeCacheAlias），这里此前漏了。
-    const key = storeKey(path.resolve(this.file))
+    const key = canonicalPathKey(this.file)
     const hot = globalStoreCache.get(key)
     if (hot) {
       this.doc = hot.doc
@@ -667,7 +667,12 @@ export class GlobalStore {
       created: this._createdIds,
     })
     const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000
-    const release = acquireDirLock(path.dirname(this.file), { timeoutMs })
+    const release = acquireDirLock(path.dirname(this.file), {
+      timeoutMs,
+      // 与项目 store 同一取舍：同一次启动内 pid 可能被别的进程复用（Windows 无 /proc），
+      // 超过一次同步写盘的合理持锁时间就允许回收，否则一次异常退出会让 global 写入永久静默失败。
+      maxHoldMs: 10 * 60_000,
+    })
     if (!release) {
       this.lastCommitOk = false
       trackDirty(this)

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { tokenizeRaw, makeSearchText } from './util/search.js'
-import { LOCK_RETRY_DELAYS, acquireDirLock, ensureSelfIgnoreDir, readJsonFile, storeKey, unlinkWithRetry, writeJsonAtomic } from './util/fs.js'
+import { LOCK_RETRY_DELAYS, acquireDirLock, canonicalPathKey, ensureSelfIgnoreDir, readJsonFile, unlinkWithRetry, writeJsonAtomic } from './util/fs.js'
 import { debugPersistence } from './util/persist.js'
 import { trackDirty, untrackDirty } from './util/flush.js'
 import { backfillDerivedTriggers } from './readiness.js'
@@ -35,7 +35,8 @@ const STALE_TEAM_ANCHOR_MS = 30 * 24 * 60 * 60 * 1000
 
 const storeCache = new Map()
 /**
- * `storeKey(解析后的目录)` → `storeCache` 里实际使用的键。Windows/macOS 的文件系统大小写不敏感：
+ * `canonicalPathKey(store 目录)`（realpath + 平台大小写归一）→ `storeCache` 里实际使用的键。
+ * junction / 符号链接与大小写不敏感别名都命中同一实例：
  * `D:\proj\.dsh-project-memory` 与 `d:\PROJ\.DSH-PROJECT-MEMORY` 是同一个目录，但字符串不同。
  * 没有这层别名就会给同一个物理 store 建两份实例——双份内存，且一边未落盘的条目另一边看不见
  * （`load()` 是从盘上读的）。缓存键本身仍保持"真实解析路径"形态：它会出现在告警文案和诊断输出里，
@@ -57,7 +58,10 @@ const COMPACT_BATCH = 200
 /** 解析后的真实目录 + 它在缓存里的键（大小写别名命中时是**先插入**的那份写法）。 */
 function cacheKeyFor(dir) {
   const resolved = path.resolve(dir)
-  return { resolved, key: storeCacheAlias.get(storeKey(resolved)) ?? resolved }
+  // 缓存别名按物理路径（realpath）判等：Windows junction / POSIX 符号链接是同一目录的另一种
+  // 入口，只按 path.resolve + 大小写归一仍会为同一个 store 建两份互不可见的内存实例。
+  const alias = canonicalPathKey(resolved)
+  return { resolved, alias, key: storeCacheAlias.get(alias) ?? resolved }
 }
 
 /**
@@ -215,7 +219,7 @@ function evictStoreCache(keepKey) {
     }
     storeCache.delete(oldest)
     // 别名跟着一起删：留着会让下一次 `load()` 命中一个已经不存在的键。
-    storeCacheAlias.delete(storeKey(oldest))
+    for (const [alias, key] of storeCacheAlias) if (key === oldest) storeCacheAlias.delete(alias)
   }
   // 没做精确计量就不报单实例超预算：真超预算时下一次加载会走到这里并如实告警。
   if (!exact) return
@@ -429,12 +433,18 @@ function estimateShardBytes(files, entries) {
  * @param {unknown} list
  * @returns {string[]}
  */
+function watchRootKey(root) {
+  // 大小写之外，`/` 与 `\\`、尾随分隔符也是同一路径的不同写法；`watch_repo` 正常会先
+  // path.resolve，但旧 watch.json、手改文件与测试直接调 addWatch 时仍可能混入这些形态。
+  return canonicalPathKey(root)
+}
+
 function dedupeWatchRoots(list) {
   const seen = new Set()
   const out = []
   for (const root of Array.isArray(list) ? list : []) {
     if (typeof root !== 'string' || !root) continue
-    const key = storeKey(root)
+    const key = watchRootKey(root)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(root)
@@ -557,7 +567,7 @@ export class ProjectMemoryStore {
   load() {
     // 大小写归一（仅用于命中缓存）：Windows/macOS 上同一个物理目录可能有多种写法，
     // 不归一就会并存两个实例；缓存键本身保持真实解析路径（见 `cacheKeyFor`）。
-    const { resolved, key } = cacheKeyFor(this.dir)
+    const { resolved, alias, key } = cacheKeyFor(this.dir)
     const hot = storeCache.get(key)
     // 缓存命中即返回：`hot === this` 时再读一遍盘会静默丢弃本实例尚未 save 的变更。
     if (hot) {
@@ -575,7 +585,7 @@ export class ProjectMemoryStore {
     // 有些路径只读不写（审计 jsonl 直接写在 store 目录里），这里补一次自我忽略兜底。
     this.ensureSelfIgnore()
     storeCache.set(key, this)
-    storeCacheAlias.set(storeKey(resolved), key)
+    storeCacheAlias.set(alias, key)
     evictStoreCache(key)
     return this
   }
@@ -923,7 +933,7 @@ export class ProjectMemoryStore {
     }
     // 需要导入：整段"读 insights → 合并 → 写回 → 归档旧文件"必须放在跨进程目录锁里。
     // 否则两个 dsh 同时升级同一个旧 store 时，后写的迁移会把另一个进程刚写入的 insight 覆盖掉。
-    const release = acquireDirLock(this.dir, { timeoutMs: 2000, ensureDir: false })
+    const release = acquireDirLock(this.dir, { timeoutMs: 2000, ensureDir: false, maxHoldMs: 10 * 60_000 })
     if (!release) {
       // 保持 experience 原样，下一次 load() 再试；本次查询暂时看不到旧笔记，但不丢数据。
       console.error(`[dsh-project-memory] ${EXPERIENCE_FILE} migration skipped: store is busy; will retry on next load`)
@@ -1564,7 +1574,7 @@ export class ProjectMemoryStore {
     const oldDir = path.join(this.dir, SHARDS_OLD)
     // 另一个进程可能正在重排（标记已写、目录正在换）：load 不做加锁就动目录会把它拆掉。
     // 拿不到锁就认为"有人在做"，跳过恢复——下次启动再来（旧目录与暂存都还在，不会更糟）。
-    const release = acquireDirLock(this.dir, { timeoutMs: 200, ensureDir: false })
+    const release = acquireDirLock(this.dir, { timeoutMs: 200, ensureDir: false, maxHoldMs: 10 * 60_000 })
     if (!release) return
     try {
       if (!existsSafe(shardsDir) && existsSafe(stagingDir)) renameSync(stagingDir, shardsDir)
@@ -1873,7 +1883,7 @@ export class ProjectMemoryStore {
       if (Array.isArray(disk)) {
         // 跨进程合并也按归一键去重：另一进程可能写了同一目录的另一种大小写。
         const merged = dedupeWatchRoots([...disk, ...this.watchlist])
-          .filter((r) => !this._removedWatch.has(storeKey(r)))
+          .filter((r) => !this._removedWatch.has(watchRootKey(r)))
         this.watchlist = merged
         this._auxVersion++
       }
@@ -1915,8 +1925,8 @@ export class ProjectMemoryStore {
   addWatch(root) {
     // 大小写不同的同一目录视为同一条：否则 `watch_repo` 传入不同大小写就登记两次，
     // 每轮扫两遍；`removeWatch` 还会漏掉另一条，重启后它又复活。
-    const key = storeKey(root)
-    if (!this.watchlist.some((r) => storeKey(r) === key)) {
+    const key = watchRootKey(root)
+    if (!this.watchlist.some((r) => watchRootKey(r) === key)) {
       this.watchlist.push(root)
       this._dirtyWatch = true
       this._removedWatch.delete(key)
@@ -1927,9 +1937,9 @@ export class ProjectMemoryStore {
   }
 
   removeWatch(root) {
-    const key = storeKey(root)
+    const key = watchRootKey(root)
     const before = this.watchlist.length
-    this.watchlist = this.watchlist.filter((r) => storeKey(r) !== key)
+    this.watchlist = this.watchlist.filter((r) => watchRootKey(r) !== key)
     if (this.watchlist.length !== before) {
       // 墓碑按归一键记：磁盘上那条可能是另一种大小写的写法。
       this._removedWatch.add(key)

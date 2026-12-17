@@ -12,16 +12,21 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { hostname, tmpdir, uptime } from 'node:os'
+import { homedir, hostname, tmpdir, uptime } from 'node:os'
 import path from 'node:path'
 
-import { acquireDirLock, inspectDirLock, listProjectFiles, storeKey } from '../src/util/fs.js'
+import {
+  DEFAULT_MEMORY_DIR, acquireDirLock, excludedEntryForPath, inspectDirLock, isDefaultIgnoredRel,
+  listProjectFiles, normalizeCitationFiles, resolveIndexRoot, rootRejection, safeMemoryDirName, storeKey,
+} from '../src/util/fs.js'
 import { extractPathTokens } from '../src/util/path-token.js'
 import { buildReadinessContext, matchTrigger } from '../src/readiness.js'
 import { classifyShellCommand, classifyToolCall } from '../src/ops.js'
-import { ProjectMemoryStore, _storeCacheKeysForTest } from '../src/store.js'
+import { ProjectMemoryStore, _clearStoreCacheForTest, _storeCacheKeysForTest } from '../src/store.js'
+import { GlobalStore } from '../src/insight-store.js'
 import { WatchManager } from '../src/watch.js'
 import { parseSkillFile } from '../src/skill.js'
+import { indexObservedBatch } from '../src/lazy.js'
 
 let passed = 0
 const ok = (name) => {
@@ -194,9 +199,21 @@ const writeLock = (d, meta, ageMs = 0) => {
   assert.deepEqual(extractPathTokens('src\\util\\fs.js'), ['src/util/fs.js'])
   assert.deepEqual(extractPathTokens('D:\\proj\\src\\a.ts'), ['proj/src/a.ts'])
   assert.deepEqual(extractPathTokens('看一下 src/util/fs.js'), ['src/util/fs.js'])
+  assert.deepEqual(extractPathTokens('del "docs\\报告.md"'), ['docs/报告.md'], '双引号里的非 ASCII 路径')
+  assert.deepEqual(extractPathTokens('看一下 docs\\报告.md'), ['docs/报告.md'], '中文正文里无空格分隔的非 ASCII 路径')
+  assert.deepEqual(classifyShellCommand('del "docs\\报告.md"').targets, ['docs/报告.md'])
+  assert.deepEqual(classifyShellCommand('rm "docs\\My Folder\\a.ts"').targets, ['docs/My Folder/a.ts'], '带空格的路径保持完整')
+  assert.deepEqual(
+    classifyShellCommand('copy "C:\\Program Files\\My App\\docs\\My File.md" "D:\\Backup\\My File.md"').targets,
+    ['Program Files/My App/docs/My File.md', 'Backup/My File.md'],
+    '带空格的 Windows 绝对路径不能被截成最后一个空格片段',
+  )
+  const human = buildReadinessContext({ humanText: '请删除 docs\\报告.md' })
+  assert.deepEqual(human.humanPaths, ['docs/报告.md'])
+  assert.match(matchTrigger({ when: { writes: ['docs/报告.md'] } }, human) || '', /^write:/)
   const tool = classifyToolCall('edit', JSON.stringify({ file_path: 'D:\\proj\\src\\a.ts' }))
   assert.ok(tool.targets.includes('proj/src/a.ts'), '结构化写调用的 targets 也要有归一后的相对路径')
-  ok('extractPathTokens：反斜杠按分隔符处理并归一成 /')
+  ok('extractPathTokens：反斜杠、带空格与中文路径都完整抽出，写目标与 writes 守卫可命中')
 }
 
 // --- 4. store 缓存键大小写归一 --------------------------------------------------------
@@ -266,6 +283,177 @@ const writeLock = (d, meta, ageMs = 0) => {
     assert.deepEqual(onDisk, [], '删除后另一种写法的根不得在下一次 save 复活')
   }
   ok('watch.json 按大小写归一：不重复、删除不复活')
+
+  // 反斜杠/正斜杠、尾随分隔符也是同一路径的写法（path.resolve 归一），不能各登记一条。
+  assert.equal(wm.addRoot(proj), true)
+  assert.equal(wm.addRoot(proj.replace(/\\/g, '/')), false, '正斜杠写法不能重复登记')
+  assert.equal(wm.addRoot(`${proj}${path.sep}`), false, '尾随分隔符不能重复登记')
+  assert.equal(wm.roots.size, 1)
+  assert.equal(wm.hasRoot(`${proj}${path.sep}`), true)
+  assert.equal(wm.removeRoot(`${proj}${path.sep}`), true)
+  assert.equal(wm.roots.size, 0)
+  assert.equal(store.addWatch(proj), true)
+  assert.equal(store.addWatch(proj.replace(/\\/g, '/')), false, 'watchlist：正斜杠写法不能重复入表')
+  assert.equal(store.addWatch(`${proj}${path.sep}`), false, 'watchlist：尾随分隔符不能重复入表')
+  assert.equal(store.watchlist.length, 1)
+  assert.equal(store.removeWatch(`${proj}${path.sep}`), true)
+  assert.equal(store.watchlist.length, 0)
+  ok('watch 根按 path.resolve 归一：斜杠写法/尾随分隔符不重复、也能删除')
+}
+
+// --- 6b. 大小写不敏感的平台上，默认忽略目录名也要大小写不敏感 --------------------
+{
+  const root = path.join(tmp(), 'CaseIgnore')
+  for (const dir of ['NODE_MODULES', 'Build', 'Library', 'src']) mkdirSync(path.join(root, dir), { recursive: true })
+  writeFileSync(path.join(root, 'NODE_MODULES', 'dep.js'), 'x\n')
+  writeFileSync(path.join(root, 'Build', 'artifact.js'), 'x\n')
+  writeFileSync(path.join(root, 'Library', 'cache.js'), 'x\n')
+  writeFileSync(path.join(root, 'src', 'app.js'), 'x\n')
+  const rels = listProjectFiles(root, { gitAware: false, config: {} }).files.map((f) => path.relative(root, f).split(path.sep).join('/'))
+  assert.ok(rels.includes('src/app.js'), '普通源码仍须收录')
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    assert.deepEqual(rels, ['src/app.js'], '大写写法的默认忽略目录不得进入语料')
+    assert.equal(isDefaultIgnoredRel('NODE_MODULES/pkg/a.js'), true)
+    assert.equal(isDefaultIgnoredRel('dist/../../Build/a.js'), true, '任意大小写的目录段都应命中')
+    ok('默认忽略目录按平台大小写语义匹配（NODE_MODULES / Build / Library）')
+  } else {
+    assert.ok(rels.includes('NODE_MODULES/dep.js'), '大小写敏感平台上大写目录名是另一个目录，不应套用忽略规则')
+    ok('默认忽略目录在大小写敏感平台上保持精确匹配')
+  }
+}
+
+// --- 6c. roots.exclude 不能经 junction / 目录符号链接绕过 -------------------------
+{
+  const base = tmp()
+  const root = path.join(base, 'project')
+  const secret = path.join(root, 'secret')
+  const alias = path.join(root, 'alias')
+  const aliasRoot = path.join(base, 'project-alias')
+  mkdirSync(secret, { recursive: true })
+  writeFileSync(path.join(root, 'package.json'), '{}')
+  writeFileSync(path.join(secret, 'hidden.md'), '# hidden\n')
+  let linked = false
+  try {
+    symlinkSync(secret, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    symlinkSync(root, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+  } catch {
+    // 无权限创建目录链接的环境才跳过（Windows junction 不需要管理员权限）。
+  }
+  if (linked) {
+    const config = { memoryDir: '.dsh-project-memory', roots: { exclude: [secret] }, maxFileSizeMb: 10 }
+    const hiddenViaAlias = path.join(alias, 'hidden.md')
+    assert.ok(excludedEntryForPath(hiddenViaAlias, config), 'junction 别名下的文件必须命中真实路径的 exclude')
+    assert.ok(excludedEntryForPath(path.join(alias, 'missing.md'), config), '已经删除的别名路径也要按物理父目录判定')
+
+    const direct = listProjectFiles(root, { gitAware: false, config }).files.map((f) => path.relative(root, f).split(path.sep).join('/'))
+    assert.ok(!direct.some((r) => r.startsWith('alias/') || r.startsWith('secret/')), '普通扫描不得收录排除目录')
+    const throughAliasRoot = listProjectFiles(aliasRoot, { gitAware: false, config }).files.map((f) => path.relative(aliasRoot, f).split(path.sep).join('/'))
+    assert.ok(!throughAliasRoot.some((r) => r.startsWith('secret/')), '从 junction 根进入同样不得收录排除子树')
+    assert.ok(throughAliasRoot.includes('package.json'))
+
+    const result = await indexObservedBatch(config, [{ filePath: hiddenViaAlias, sessionRoot: root }], null)
+    assert.equal(result.get(hiddenViaAlias), false, '懒索引不得经别名把被排除的文件写进记忆')
+    const store = new ProjectMemoryStore(path.join(root, '.dsh-project-memory')).load()
+    assert.deepEqual(Object.keys(store.files), [], '排除目录中的内容不能出现在 store')
+    ok('roots.exclude 按物理路径生效：junction 别名路径与别名根都挡得住')
+  } else {
+    console.log('  skip 目录链接 exclude 用例（本机不允许创建目录链接）')
+  }
+}
+
+// --- 6d. memoryDir 的 Windows 非法名字不能写进 store 路径 -------------------------
+{
+  const silent = () => {}
+  for (const bad of ['CON', 'nul', 'aux.txt', 'COM1', 'LPT9', 'foo:bar', 'C:relative', 'trail.', 'nested/CON/store', 'bad?name']) {
+    assert.equal(safeMemoryDirName(bad, silent, 'win32'), DEFAULT_MEMORY_DIR, `${JSON.stringify(bad)} 必须回落默认目录`)
+  }
+  for (const good of ['nested/store', '.memory', 'v1.2-store', 'console', 'auxiliary']) {
+    assert.equal(safeMemoryDirName(good, silent, 'win32'), good, `${JSON.stringify(good)} 是合法目录名，不应被误伤`)
+  }
+  assert.equal(safeMemoryDirName('foo:bar', silent, 'linux'), 'foo:bar', 'POSIX 上冒号是合法目录名字符')
+  ok('memoryDir：拒绝 Windows 保留设备名、ADS/冒号、尾随点与非法字符（POSIX 不变）')
+}
+
+// --- 6e. \\?\ 扩展长度路径：同一目录的另一种写法，权限名单与引用归一都要认 -----------------
+if (process.platform === 'win32') {
+  const ns = (p) => path.toNamespacedPath(p)
+  assert.equal(rootRejection(ns(homedir()), {}).kind, 'builtin', 'Namespaced home must still be refused')
+  assert.equal(storeKey('\\\\?\\UNC\\server\\share\\Folder'), '\\\\server\\share\\folder')
+
+  const root = path.join(tmp(), 'Namespaced')
+  const src = path.join(root, 'src')
+  mkdirSync(src, { recursive: true })
+  writeFileSync(path.join(root, 'package.json'), '{}')
+  const file = path.join(src, 'a.ts')
+  writeFileSync(file, 'export const a = 1\n')
+  const config = { roots: { exclude: [src] } }
+  assert.equal(rootRejection(ns(src), config)?.kind, 'exclude', 'Namespaced excluded root must be refused')
+  assert.ok(excludedEntryForPath(ns(file), config), 'Namespaced excluded file must be refused')
+  assert.deepEqual(normalizeCitationFiles([ns(file)], root), { files: ['src/a.ts'], dropped: [] })
+  assert.deepEqual(normalizeCitationFiles([file], ns(root)), { files: ['src/a.ts'], dropped: [] })
+  assert.equal(resolveIndexRoot(null, ns(root)), path.resolve(root))
+  const driveRelative = `${root.slice(0, 2)}outside.md`
+  assert.deepEqual(normalizeCitationFiles([driveRelative], root), { files: [], dropped: [driveRelative] },
+    'Drive-relative citation must not be resolved against the project root')
+  ok('\\\\?\\ 扩展长度路径按普通路径处理：名单拦截、exclude、引用归一与盘符相对路径拒绝')
+}
+
+// --- 6f. junction / 目录符号链接与真实路径共享 watch 身份、store 实例与 global 实例 --------
+{
+  const base = tmp()
+  const real = path.join(base, 'RealProject')
+  const alias = path.join(base, 'AliasProject')
+  mkdirSync(real, { recursive: true })
+  let linked = false
+  try {
+    symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+  } catch {
+    // 无权限创建目录链接才跳过。
+  }
+  if (linked) {
+    const wm = new WatchManager({}, { memoryDir: '.dsh-project-memory' })
+    assert.equal(wm.addRoot(real), true)
+    assert.equal(wm.addRoot(alias), false, 'junction 别名不能把同一目录再登记一次')
+    assert.equal(wm.hasRoot(alias), true)
+    assert.equal(wm.roots.size, 1)
+    assert.equal(wm.removeRoot(alias), true, '用别名也能移除真实路径登记的 watch')
+    assert.equal(wm.roots.size, 0)
+
+    _clearStoreCacheForTest()
+    const realStore = new ProjectMemoryStore(path.join(real, '.dsh-project-memory')).load()
+    const aliasStore = new ProjectMemoryStore(path.join(alias, '.dsh-project-memory')).load()
+    assert.equal(aliasStore, realStore, 'junction 两端的项目 store 必须是同一个缓存实例')
+
+    const realGlobal = new GlobalStore(path.join(real, 'global.json')).load()
+    const aliasGlobal = new GlobalStore(path.join(alias, 'global.json')).load()
+    assert.equal(aliasGlobal, realGlobal, 'junction 两端的 global store 必须是同一个缓存实例')
+    _clearStoreCacheForTest()
+    ok('junction / 目录链接别名：watch、项目 store 缓存、global store 按同一物理路径归并')
+  } else {
+    console.log('  skip junction 身份归并用例（本机不允许创建目录链接）')
+  }
+}
+
+// --- 6g. global store 的同机复用 pid 残留锁也要有界回收（Windows 无 /proc）---------------
+{
+  const d = tmp()
+  const file = path.join(d, 'global.json')
+  writeLock(d, {
+    pid: process.ppid,
+    host: hostname(),
+    token: 'dead-global-owner',
+    at: new Date().toISOString(),
+  }, 20 * 60_000)
+  const store = new GlobalStore(file).load()
+  store.doc.items.push({ id: 'g_after_stale_lock', kind: 'lesson', scope: 'global', title: 'x', updatedAt: new Date().toISOString() })
+  store.markDirty()
+  store.commit(undefined, { timeoutMs: 500 })
+  assert.equal(store.lastCommitOk, true, '超过持锁上限的同机活 pid 残留锁应被回收，不能挡住 global 写入')
+  const onDisk = JSON.parse(readFileSync(file, 'utf8'))
+  assert.ok(onDisk.items.some((it) => it.id === 'g_after_stale_lock'))
+  ok('global store：同机残留锁超过 maxHoldMs 可回收（不再永久挡住写入）')
 }
 
 // --- 7. 目录链接不进语料（walk 分支） -------------------------------------------------

@@ -29,6 +29,44 @@
 
 const PATH_TOKEN = /(?:[A-Za-z0-9_.@-]+[\\/])*[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,7}\b/g
 const DOTFILE_TOKEN = /(?:^|[\s"'`(])(\.[A-Za-z0-9_-]{2,})/g
+// 非 ASCII 路径（`docs\报告.md`）原有的 ASCII 正则完全抽不到。单独一遍并限定 token 必须从
+// 行首或分隔符后开始：中文正文通常不写空格，不设起点会把「请删除」一并吃进首段路径，反而
+// 让 `when.writes` 的 `docs/…` 后缀匹配失败。
+const UNICODE_PATH_TOKEN = /(^|[\s"'`=,，:：(（\[【<《“]|(?<![\p{L}\p{N}_.@-])[\\/])((?:[\p{L}\p{N}_.@+-]+[\\/])*[\p{L}\p{N}_.@+-]+\.[A-Za-z][A-Za-z0-9]{0,7})\b/gu
+const QUOTED_SPAN = /"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`/g
+
+function quotedPathTokens(masked) {
+  const found = []
+  for (const m of String(masked).matchAll(QUOTED_SPAN)) {
+    const content = m[1] ?? m[2] ?? m[3] ?? ''
+    // `"rm -rf src/a.ts"` 是包在引号里的命令，不是带空格的路径：只有第一个词本身就是
+    // 路径（`C:\Program Files\…`、`docs\My Folder\…`、`./My Files\…`）才算。
+    const first = content.trim().split(/\s+/, 1)[0] || ''
+    const hasSeparator = /[\\/]/.test(first)
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(content.trim())
+    if (!/\s/.test(content.trim()) || url || !hasSeparator) continue
+    let value = content.trim().replace(/\\/g, '/').replace(/\/+/g, '/')
+    value = value.replace(/^[A-Za-z]:\//, '').replace(/^\/+/, '')
+    if (!value) continue
+    found.push(value)
+  }
+  return found
+}
+
+function maskQuotedPaths(text) {
+  const source = String(text)
+  let out = ''
+  let last = 0
+  for (const m of source.matchAll(QUOTED_SPAN)) {
+    const content = m[1] ?? m[2] ?? m[3] ?? ''
+    const first = content.trim().split(/\s+/, 1)[0] || ''
+    const isPath = /\s/.test(content.trim()) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(content.trim())
+      && /[\\/]/.test(first)
+    out += source.slice(last, m.index) + (isPath ? ' '.repeat(m[0].length) : m[0])
+    last = m.index + m[0].length
+  }
+  return out + source.slice(last)
+}
 
 /**
  * 文本 → 路径 token（去重、顺序确定、无副作用）。
@@ -39,7 +77,10 @@ export function extractPathTokens(text) {
   const s = String(text || '')
   if (!s) return []
   const out = new Set()
-  for (const m of s.matchAll(PATH_TOKEN)) out.add(m[0].replace(/\\/g, '/'))
-  for (const m of s.matchAll(DOTFILE_TOKEN)) out.add(m[1])
+  const masked = maskQuotedPaths(s)
+  for (const m of masked.matchAll(PATH_TOKEN)) out.add(m[0].replace(/\\/g, '/'))
+  for (const m of masked.matchAll(UNICODE_PATH_TOKEN)) out.add(m[2].replace(/\\/g, '/'))
+  for (const token of quotedPathTokens(s)) out.add(token)
+  for (const m of masked.matchAll(DOTFILE_TOKEN)) out.add(m[1])
   return [...out]
 }

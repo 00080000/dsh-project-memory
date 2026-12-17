@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
-import { excludedEntryForPath, listProjectFiles, memoryDirName, memoryRootFor, relativePath, rootRejection, scanLimits, storeKey } from './util/fs.js'
+import { canonicalPathKey, excludedEntryForPath, listProjectFiles, memoryDirName, memoryRootFor, relativePath, rootRejection, scanLimits, storeKey } from './util/fs.js'
 import { OVERSIZE, UNCHANGED, commitFileUpdates, fileKind, planFileIndex, toFileUpdate } from './index-pipeline.js'
 import { ProjectMemoryStore } from './store.js'
 import { onFileChanged, isTypeScriptFile } from './enhancer.js'
@@ -141,7 +141,7 @@ export class WatchManager {
     // 除非配置显式放行（仅内置名单可放行）。
     if (rootRejection(root, this.config)) return false
     // 同一物理目录（大小写不敏感平台）不重复登记。
-    const key = storeKey(root)
+    const key = canonicalPathKey(root)
     if (this._rootsByKey.has(key)) return false
     if (!this.roots.has(root)) {
       // **不在这里 load()**：`restorePersisted()` 会对整条 watchlist 逐个 addRoot，急切读盘等于
@@ -159,7 +159,7 @@ export class WatchManager {
 
   /** 这个目录是否已在监视（大小写不敏感平台按归一后的路径判）。 */
   hasRoot(root) {
-    return this._rootsByKey.has(storeKey(root))
+    return this._rootsByKey.has(canonicalPathKey(root))
   }
 
   /**
@@ -172,7 +172,7 @@ export class WatchManager {
   }
 
   removeRoot(root) {
-    const key = storeKey(root)
+    const key = canonicalPathKey(root)
     const actual = this._rootsByKey.get(key)
     if (actual !== undefined) {
       this._rootsByKey.delete(key)
