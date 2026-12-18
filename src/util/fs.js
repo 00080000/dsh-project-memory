@@ -540,15 +540,25 @@ const DEFAULT_IGNORE = new Set([
   '.git', 'node_modules', 'dist', 'build', '.next', 'venv', '.venv',
   '__pycache__', '.idea', '.vscode', '.dsh-project-memory', '.cache',
   'coverage', '.turbo', 'target', 'vendor', 'third_party', 'thirdparty', 'obj',
-  'library', 'applications', 'cellar', 'caskroom', 'frameworks', 'deriveddata',
-  'pods', 'bower_components', 'jspm_packages', 'logs',
+  'Library', 'Applications', 'Cellar', 'Caskroom', 'Frameworks', 'DerivedData',
+  'Pods', 'bower_components', 'jspm_packages', 'logs',
 ])
 
 /** Windows / macOS 的目录名大小写不敏感：`NODE_MODULES` 或 `Build` 仍是同一个忽略目录。 */
 const FOLD_IGNORED_DIR_NAMES = process.platform === 'win32' || process.platform === 'darwin'
+const FOLDED_DEFAULT_IGNORE = FOLD_IGNORED_DIR_NAMES
+  ? new Set([...DEFAULT_IGNORE].map((name) => name.toLowerCase()))
+  : null
 
 function isIgnoredDirName(name, ignoreNames = DEFAULT_IGNORE) {
-  return ignoreNames.has(name) || (FOLD_IGNORED_DIR_NAMES && ignoreNames.has(String(name).toLowerCase()))
+  if (ignoreNames.has(name)) return true
+  if (!FOLD_IGNORED_DIR_NAMES) return false
+  const lower = String(name).toLowerCase()
+  // 默认名单保留原始大小写：大小写敏感平台上 `Library` 仍按旧口径忽略，
+  // 只有大小写不敏感平台才把 `NODE_MODULES`、`Build` 一并折叠。
+  if (ignoreNames === DEFAULT_IGNORE) return FOLDED_DEFAULT_IGNORE.has(lower)
+  for (const candidate of ignoreNames) if (String(candidate).toLowerCase() === lower) return true
+  return false
 }
 
 /** 项目相对路径是否落在默认忽略目录下；只查目录段（根下的 `build` 文件仍收）。 */
