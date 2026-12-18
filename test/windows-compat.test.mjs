@@ -263,6 +263,10 @@ const writeLock = (d, meta, ageMs = 0) => {
     assert.equal(wm.addRoot(upper), false, '大写路径在这台机器上不存在')
     assert.equal(wm.roots.size, 1)
     assert.equal(wm.removeRoot(upper), false)
+    // 大小写敏感平台上大写路径是另一个目录，上面没有动到已登记的 proj；
+    // 清空后再进入后面的写法归用例，否则它会在非空表上断言 addRoot(proj)。
+    assert.equal(wm.removeRoot(proj), true)
+    assert.equal(wm.roots.size, 0)
   }
   ok(`watch 根按大小写归一（本机文件系统${sameDir ? '不敏感' : '敏感'}）`)
 
@@ -281,6 +285,11 @@ const writeLock = (d, meta, ageMs = 0) => {
     store.save()
     const onDisk = JSON.parse(readFileSync(path.join(mem, 'watch.json'), 'utf8'))
     assert.deepEqual(onDisk, [], '删除后另一种写法的根不得在下一次 save 复活')
+  } else {
+    // 同上：大小写敏感平台上 proj 仍在 watchlist，后面的用例要求它先从空表登记。
+    assert.equal(store.removeWatch(proj), true)
+    assert.equal(store.watchlist.length, 0)
+    store.save()
   }
   ok('watch.json 按大小写归一：不重复、删除不复活')
 
