@@ -79,7 +79,9 @@ function resolveTaskScope(store, rawId, exec) {
     const resolved = resolveTeamTask(exec, id)
     if (!resolved.ok) {
       // 宿主 RPC 失败不是"任务不存在"：分开报，模型才知道该重试而不是改写 id。
-      if (resolved.reason === 'error') return { error: `读取团队任务失败: ${resolved.error}` }
+      if (resolved.reason === 'error' || resolved.reason === 'disabled') {
+        return { error: `读取团队任务失败: ${resolved.error}` }
+      }
       if (!record || resolved.reason === 'not-found') {
         const why = resolved.reason === 'unavailable'
           ? '当前宿主没有团队服务；团队任务只在安装了团队插件的会话里可查'

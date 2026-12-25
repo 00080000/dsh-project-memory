@@ -174,6 +174,7 @@ export function TeamViewPage({ team, t, syncing, onSwitch, onArchive }: TeamView
   }
 
   const detailTask = detailId ? team.tasks.find((task) => task.id === detailId) ?? null : null
+  const actionsBlocked = !team.enabled || team.degraded
 
   return (
     <div className={css.teamPage}>
@@ -219,7 +220,7 @@ export function TeamViewPage({ team, t, syncing, onSwitch, onArchive }: TeamView
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={task.current || syncing}
+                      disabled={actionsBlocked || task.current || syncing}
                       onClick={() => void onSwitch(task.id)}
                     >
                       {t('task.switch')}
@@ -234,7 +235,7 @@ export function TeamViewPage({ team, t, syncing, onSwitch, onArchive }: TeamView
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={syncing}
+                      disabled={actionsBlocked || syncing}
                       onClick={() => void onArchive(task.id)}
                     >
                       {t('task.archive')}

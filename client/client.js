@@ -2742,6 +2742,7 @@ window.__ModuleLoader__.load({
 				})]
 			});
 			const detailTask = detailId ? team.tasks.find((task) => task.id === detailId) ?? null : null;
+			const actionsBlocked = !team.enabled || team.degraded;
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: TaskPanel_module_css_default.teamPage,
 				children: [
@@ -2800,7 +2801,7 @@ window.__ModuleLoader__.load({
 											/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
 												variant: "outline",
 												size: "sm",
-												disabled: task.current || syncing,
+												disabled: actionsBlocked || task.current || syncing,
 												onClick: () => void onSwitch(task.id),
 												children: t("task.switch")
 											}),
@@ -2813,7 +2814,7 @@ window.__ModuleLoader__.load({
 											/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
 												variant: "outline",
 												size: "sm",
-												disabled: syncing,
+												disabled: actionsBlocked || syncing,
 												onClick: () => void onArchive(task.id),
 												children: t("task.archive")
 											})

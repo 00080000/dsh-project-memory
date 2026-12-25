@@ -79,9 +79,16 @@ export function teamServiceOf(exec) {
  * 读一个团队任务并确认归属。`getTask(caller, id)` 按 caller 所在的 subagent 树取板，
  * 所以不存在的 id、别的团队的任务都会抛 `TEAM_TASK_NOT_FOUND` —— 这里归一成 `not-found`，
  * 让模型看到的错误与本地任务一致；软删（`status: 'deleted'`）同样按找不到处理。
- * @returns {{ok: true, view: object} | {ok: false, reason: 'unavailable'|'no-caller'|'not-found'|'error', error?: string}}
+ *
+ * `disabled` 必须单独保留：团队模式关闭时宿主抛 `TEAM_DISABLED`，它不是"服务坏了"，
+ * 归档/切换若把它当离线降级，就会在共享任务板上什么都没做时误报成功。
+ * `includeDeleted` 只给归档后的复读用（`TEAM_TASK_PERSISTENCE_UNCONFIRMED` 时删除可能已可见）。
+ * @param {object} exec - 工具执行上下文。
+ * @param {string} teamTaskId - `task-<n>`。
+ * @param {{includeDeleted?: boolean}} [options]
+ * @returns {{ok: true, view: object} | {ok: false, reason: 'unavailable'|'no-caller'|'not-found'|'disabled'|'error', error?: string}}
  */
-export function resolveTeamTask(exec, teamTaskId) {
+export function resolveTeamTask(exec, teamTaskId, { includeDeleted = false } = {}) {
   const service = teamServiceOf(exec)
   const caller = exec?.agent
   if (!service || typeof service.getTask !== 'function') return { ok: false, reason: 'unavailable' }
@@ -89,10 +96,12 @@ export function resolveTeamTask(exec, teamTaskId) {
   if (!caller || typeof caller !== 'object') return { ok: false, reason: 'no-caller' }
   try {
     const view = service.getTask(caller, teamTaskId)
-    if (!view || typeof view !== 'object' || view.status === 'deleted') return { ok: false, reason: 'not-found' }
+    if (!view || typeof view !== 'object') return { ok: false, reason: 'not-found' }
+    if (!includeDeleted && view.status === 'deleted') return { ok: false, reason: 'not-found' }
     return { ok: true, view }
   } catch (err) {
     if (err?.code === 'TEAM_TASK_NOT_FOUND') return { ok: false, reason: 'not-found' }
+    if (err?.code === 'TEAM_DISABLED') return { ok: false, reason: 'disabled', error: err?.message || String(err) }
     return { ok: false, reason: 'error', error: err?.message || String(err) }
   }
 }
@@ -176,7 +185,9 @@ export function recheckTeamAnchor(exec, record) {
   const resolved = resolveTeamTask(exec, record.teamTaskId)
   if (resolved.ok) return { ok: true }
   if (resolved.reason === 'not-found') return { ok: false, reason: 'not-found' }
-  if (resolved.reason === 'error') return { ok: false, reason: 'error', error: resolved.error }
+  if (resolved.reason === 'error' || resolved.reason === 'disabled') {
+    return { ok: false, reason: 'error', error: resolved.error }
+  }
   return { ok: true, degraded: resolved.reason }
 }
 

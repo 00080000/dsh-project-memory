@@ -24,7 +24,7 @@ import { lessonTool } from '../src/tools/lesson-tools.js'
 import { queryMemoryTool } from '../src/tools/query-memory.js'
 import { forgetTool } from '../src/tools/forget.js'
 import { insightCommandDefinition } from '../src/commands/insight-actions.js'
-import { isTeamTaskId, teamMemoryTaskId } from '../src/setup/team-task.js'
+import { isTeamTaskId, resolveTeamTask, teamMemoryTaskId } from '../src/setup/team-task.js'
 
 const config = { memoryDir: '.dsh-project-memory', tasklist: { enabled: true } }
 let passed = 0
@@ -39,7 +39,7 @@ function newProject() {
 }
 
 /** 假 agentTeams 服务：同一棵树的 lead/队友读同一块板；未知 id 按宿主契约抛 TEAM_TASK_NOT_FOUND。 */
-function teamService(views, { fail, failUpdate } = {}) {
+function teamService(views, { fail, failUpdate, applyDeleteOnFail = false } = {}) {
   const calls = []
   return {
     calls,
@@ -55,7 +55,16 @@ function teamService(views, { fail, failUpdate } = {}) {
     },
     async updateTask(_caller, request) {
       calls.push(request)
-      if (failUpdate) throw failUpdate
+      if (failUpdate) {
+        if (applyDeleteOnFail && request.action === 'delete' && views[request.taskId]) {
+          views[request.taskId] = {
+            ...views[request.taskId],
+            revision: views[request.taskId].revision + 1,
+            status: 'deleted',
+          }
+        }
+        throw failUpdate
+      }
       const view = views[request.taskId]
       if (!view) {
         const err = new Error(`team task "${request.taskId}" not found`)
@@ -110,6 +119,36 @@ function makeExec(root, id, team, teamRoot = 'team-root') {
 
 const loadStore = (dir) => new ProjectMemoryStore(dir).load()
 const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [])
+
+/** 反思用的假 LLM：记录调用并返回一份可解析的草稿。 */
+function reflector() {
+  const calls = []
+  const body = JSON.stringify({
+    lessons: [{ pattern: '切走前的教训', fix: '记下来', confidence: 0.8 }],
+    decisions: [],
+  })
+  return {
+    calls,
+    llm: {
+      async *stream(options) {
+        calls.push(options)
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: body }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: body } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+  }
+}
+
+async function waitFor(predicate, label, timeoutMs = 5000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`timeout waiting for ${label}`)
+}
 
 // ---- 1. id 形状与映射 ----
 {
@@ -818,6 +857,155 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   assert.equal(loadStore(dir).getTask(anchorId).archived, true)
   assert.equal(loadStore(dir).getBoundTaskId('s_off'), undefined)
   ok('宿主团队服务不可用：切换/归档退回本地记忆锚点，消息说明降级')
+}
+
+// ---- 19e. 团队模式关闭：归档/切换必须报错，不能当离线降级误归档或给模型发错提示 ----
+{
+  const { root, dir } = newProject()
+  const anchorId = 'team:team-root:task-5'
+  const now = new Date().toISOString()
+  const store = loadStore(dir)
+  store.addTask({
+    id: anchorId, teamId: 'team-root', teamTaskId: 'task-5', title: '关闭模式下的任务',
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.setBinding('s_lead', anchorId)
+  store.save()
+
+  const disabled = Object.assign(new Error('enable Agent Teams for this Session before using the task board'), { code: 'TEAM_DISABLED' })
+  const service = teamService({ 'task-5': teamView('task-5', '关闭模式下的任务') }, { fail: disabled })
+  const lead = makeExec(root, 's_lead', service)
+  const handler = taskCommandDefinition(config, {}).handler
+
+  const resolved = resolveTeamTask({ agent: lead.exec.agent }, 'task-5')
+  assert.equal(resolved.ok, false)
+  assert.equal(resolved.reason, 'disabled', 'TEAM_DISABLED 不能被折叠成通用 error')
+
+  const archived = await handler({ agent: lead.exec.agent, rawInput: 'archive task-5' })
+  assert.equal(archived.kind, 'error')
+  assert.match(archived.text, /团队模式已关闭/)
+  assert.match(archived.text, /无法归档团队任务「关闭模式下的任务」/)
+  assert.equal(service.calls.length, 0, '模式关闭时不调宿主 updateTask')
+  assert.equal(loadStore(dir).getTask(anchorId).archived, false, '本地锚点不归档')
+  assert.equal(loadStore(dir).getBoundTaskId('s_lead'), anchorId, '绑定保持不变')
+
+  const switched = await handler({ agent: lead.exec.agent, rawInput: 'switch task-5' })
+  assert.equal(switched.kind, 'error')
+  assert.match(switched.text, /团队模式已关闭/)
+  assert.match(switched.text, /无法切换团队任务「关闭模式下的任务」/)
+  assert.equal(lead.followed.length, 0, '模式关闭时不向模型发团队任务提示')
+  assert.equal(loadStore(dir).getBoundTaskId('s_lead'), anchorId, '切换失败不改绑定')
+  ok('团队模式关闭：归档/切换报错，不误归档、不改绑定、不发错提示')
+}
+
+// ---- 19f. TEAM_TASK_PERSISTENCE_UNCONFIRMED：重读已是 deleted 时仍归档本地锚点并提示 ----
+{
+  const { root, dir } = newProject()
+  const anchorId = 'team:team-root:task-6'
+  const views = { 'task-6': teamView('task-6', '删除已可见但刷盘失败', { revision: 4 }) }
+  const unconfirmed = Object.assign(
+    new Error('task "task-6" revision 5 is visible, but persistence was not confirmed; read the task before retrying'),
+    { code: 'TEAM_TASK_PERSISTENCE_UNCONFIRMED' },
+  )
+  const service = teamService(views, { failUpdate: unconfirmed, applyDeleteOnFail: true })
+  const lead = makeExec(root, 's_lead', service)
+  const now = new Date().toISOString()
+  const store = loadStore(dir)
+  store.addTask({
+    id: anchorId, teamId: 'team-root', teamTaskId: 'task-6', title: '删除已可见但刷盘失败',
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.setBinding('s_lead', anchorId)
+  store.save()
+
+  const res = await taskCommandDefinition(config, {}).handler({ agent: lead.exec.agent, rawInput: 'archive task-6' })
+  assert.equal(res.kind, 'success')
+  assert.match(res.text, /已归档团队任务 task-6「删除已可见但刷盘失败」/)
+  assert.match(res.text, /持久化未确认/)
+  assert.equal(service.calls.length, 1, '不重复 updateTask')
+  assert.equal(views['task-6'].status, 'deleted')
+  const after = loadStore(dir)
+  assert.equal(after.getTask(anchorId).archived, true, '重读已删除后照常归档本地锚点')
+  assert.equal(after.getBoundTaskId('s_lead'), undefined, '归档同时解绑')
+  ok('持久化未确认但删除已可见：归档本地锚点并明确提示')
+}
+
+// ---- 19g. 本地任务切团队任务：旧任务的 switch-away 反思钩子照常触发 ----
+{
+  const { root, dir } = newProject()
+  const views = { 'task-9': teamView('task-9', '团队目标') }
+  const lead = makeExec(root, 's_lead', teamService(views))
+  const now = new Date().toISOString()
+  const store = loadStore(dir)
+  store.addTask({
+    id: 'tsk_old', title: '旧本地任务', projectRoot: root,
+    steps: [{ content: '旧步骤', status: 'in_progress' }], files: ['src/old.js'], archived: false,
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.setBinding('s_lead', 'tsk_old')
+  store.save()
+
+  const refl = reflector()
+  const reflectConfig = {
+    ...config,
+    reflection: { enabled: true, cooldownMs: 0 },
+    llm: { provider: 'test', model: 'test-model' },
+  }
+  const res = await taskCommandDefinition(reflectConfig, { llm: refl.llm }).handler({
+    agent: lead.exec.agent, rawInput: 'switch task-9',
+  })
+  assert.equal(res.kind, 'success')
+  assert.equal(loadStore(dir).getBoundTaskId('s_lead'), 'team:team-root:task-9')
+  await waitFor(() => refl.calls.length > 0, 'switch-away reflection call')
+  assert.equal(refl.calls.length, 1, '只反思切走的旧任务一次')
+  const prompt = JSON.stringify(refl.calls[0].messages)
+  assert.match(prompt, /旧本地任务/, '反思对象是被切走的旧任务')
+  assert.match(prompt, /switch-away/, '触发原因是 switch-away')
+  await waitFor(() => Boolean(loadStore(dir).getTask('tsk_old').reflection?.lastAt), 'switch-away reflection write')
+  assert.ok((loadStore(dir).getTask('tsk_old').insights || []).some((i) => i.source === 'reflect' && i.draft === true),
+    '旧任务的反思草稿落盘')
+  ok('本地任务切团队任务：旧任务 switch-away 反思照常触发')
+}
+
+// ---- 19h. 归档团队任务：archive 反思钩子照常触发（归档后草稿写回受既有归档守卫限制，另见 reflectTaskAfter） ----
+{
+  const { root, dir } = newProject()
+  const anchorId = 'team:team-root:task-10'
+  const views = { 'task-10': teamView('task-10', '待归档团队任务') }
+  const lead = makeExec(root, 's_lead', teamService(views))
+  const now = new Date().toISOString()
+  const store = loadStore(dir)
+  store.addTask({
+    id: anchorId, teamId: 'team-root', teamTaskId: 'task-10', title: '待归档团队任务',
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.setBinding('s_lead', anchorId)
+  store.save()
+
+  const refl = reflector()
+  const reflectConfig = {
+    ...config,
+    reflection: { enabled: true, cooldownMs: 0 },
+    llm: { provider: 'test', model: 'test-model' },
+  }
+  const res = await taskCommandDefinition(reflectConfig, { llm: refl.llm }).handler({
+    agent: lead.exec.agent, rawInput: 'archive task-10',
+  })
+  assert.equal(res.kind, 'success')
+  assert.equal(views['task-10'].status, 'deleted')
+  await waitFor(() => refl.calls.length > 0, 'archive reflection call')
+  assert.equal(refl.calls.length, 1)
+  const prompt = JSON.stringify(refl.calls[0].messages)
+  assert.match(prompt, /待归档团队任务/)
+  assert.match(prompt, /archive/)
+  await waitFor(() => Boolean(loadStore(dir).getTask(anchorId).reflection?.lastAt), 'archive reflection write')
+  const stored = loadStore(dir).getTask(anchorId)
+  assert.equal(stored.archived, true, '归档后锚点归档')
+  assert.ok(stored.reflection?.lastAt, '反思进度已记录（钩子执行完成）')
+  ok('团队任务归档：archive 反思钩子照常触发')
 }
 
 // ---- 20. 容量 GC 不归档团队锚点：宿主生命周期管，不是本地容量 ----

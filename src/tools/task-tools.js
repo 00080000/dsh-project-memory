@@ -79,7 +79,9 @@ export function selectTaskTool(config, host) {
         if (isTeamTaskId(args.taskId)) {
           const resolved = resolveTeamTask(exec, args.taskId)
           if (!resolved.ok) {
-            if (resolved.reason === 'error') return error(`读取团队任务失败: ${resolved.error}`)
+            if (resolved.reason === 'error' || resolved.reason === 'disabled') {
+              return error(`读取团队任务失败: ${resolved.error}`)
+            }
             if (resolved.reason === 'unavailable') {
               return error(`Task not found: ${args.taskId}（当前宿主没有团队服务；团队任务只在安装了团队插件的会话里可绑定）`)
             }

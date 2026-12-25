@@ -7,7 +7,7 @@
 //   4. 宿主不可用时退回本地锚点并标 degraded；别的团队、没有团队根的会话不出现；
 //   5. /tasks 载荷把团队任务从工作流任务数组里移走，单独放进 team。
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { ProjectMemoryStore } from '../src/store.js'
@@ -57,11 +57,12 @@ function anchor(id, patch = {}) {
   }
 }
 
-function makeAgent({ views = [], team = true, enabled = true, listThrows = false, root = TEAM } = {}) {
+function makeAgent({ views = [], team = true, enabled = true, listThrows = false, listError = null, root = TEAM } = {}) {
   const service = team
     ? {
         isEnabled: () => enabled,
         listTasks: () => {
+          if (listError) throw listError
           if (listThrows) throw new Error('journal unavailable')
           return views
         },
@@ -169,6 +170,19 @@ const storeOf = (tasks) => ({ getTasks: () => tasks })
   ok('团队模式关闭标 enabled=false；无团队根/无 agent 返回 null；空板 available=false')
 }
 
+// ---- 3b. listTasks 抛 TEAM_DISABLED：历史锚点照常显示，不标 degraded ----
+{
+  const tasks = [anchor('task-1')]
+  const disabled = Object.assign(new Error('enable Agent Teams for this Session before using the task board'), { code: 'TEAM_DISABLED' })
+  const off = buildTeamView({ store: storeOf(tasks), agent: makeAgent({ enabled: false, listError: disabled }) })
+  assert.equal(off.enabled, false)
+  assert.equal(off.degraded, false, '模式关闭不是服务降级，不应同时挂“服务不可用”告警')
+  assert.equal(off.available, true)
+  assert.equal(off.tasks[0].id, 'task-1')
+  assert.equal(off.tasks[0].subject, '本地标题 task-1')
+  ok('TEAM_DISABLED：enabled=false 且不标 degraded，退回本地锚点')
+}
+
 // ---- 4. /tasks 载荷：工作流只留本地任务，团队任务进 team；绑定团队任务有 current ----
 {
   const root = mkdtempSync(path.join(tmpdir(), 'pm-team-view-'))
@@ -205,6 +219,16 @@ const storeOf = (tasks) => ({ getTasks: () => tasks })
   assert.match(snapshot.text, /团队任务 1 套在「团队」页/)
   assert.match(snapshot.text, /当前绑定团队任务 task-1/)
   ok('/tasks 载荷：工作流只剩本地任务，团队任务进 team，绑定任务标记 current')
+}
+
+// ---- 5. 客户端接线：模式关闭或服务降级时，切换/归档按钮必须禁用 ----
+{
+  const source = readFileSync(new URL('../src/client/TeamView.tsx', import.meta.url), 'utf8')
+  assert.match(source, /const actionsBlocked = !team\.enabled \|\| team\.degraded/)
+  assert.match(source, /disabled=\{actionsBlocked \|\| task\.current \|\| syncing\}/, '切换按钮在模式关闭/降级时禁用')
+  assert.match(source, /disabled=\{actionsBlocked \|\| syncing\}/, '归档按钮在模式关闭/降级时禁用')
+  assert.doesNotMatch(source, /disabled=\{task\.current \|\| syncing\}/, '不得留下不判断 enabled/degraded 的切换按钮')
+  ok('客户端：模式关闭或服务降级时，切换/归档按钮禁用')
 }
 
 console.log(`\nteam-view tests: ${passed} passed`)

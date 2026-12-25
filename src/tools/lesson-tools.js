@@ -138,7 +138,7 @@ export function lessonTool(config) {
           hostChecked = true
           if (!resolved.ok) {
             // 宿主 RPC 失败不是"任务不存在"：分开报，模型才知道该重试而不是改写 id。
-            if (resolved.reason === 'error') {
+            if (resolved.reason === 'error' || resolved.reason === 'disabled') {
               return truncate(JSON.stringify({ success: false, error: `读取团队任务失败: ${resolved.error}` }), config.maxOutputChars || 8000)
             }
             const why = resolved.reason === 'unavailable'

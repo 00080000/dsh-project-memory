@@ -164,8 +164,11 @@ export function buildTeamView({ store, agent = null, boundTaskId = null } = {}) 
       const listed = service.listTasks(agent)
       if (Array.isArray(listed)) views = listed
       else degraded = true
-    } catch {
-      degraded = true
+    } catch (err) {
+      // 团队模式关闭不是服务降级：宿主同样会抛 TEAM_DISABLED，展示历史锚点即可，
+      // 不要同时挂出“服务不可用”的告警（操作按钮按 enabled=false 禁用）。
+      if (err?.code === 'TEAM_DISABLED') enabled = false
+      else degraded = true
     }
   }
 
