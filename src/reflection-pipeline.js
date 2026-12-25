@@ -92,6 +92,7 @@ export async function reflectTaskAfter({ config, llm, root, taskId, reason = 'tr
     const maxLessons = typeof rc.maxLessonsPerReflect === 'number' ? rc.maxLessonsPerReflect : 3
     const maxDecisions = typeof rc.maxDecisionsPerReflect === 'number' ? rc.maxDecisionsPerReflect : 2
     const written = []
+    let writeFailures = 0
 
     for (const l of normalizeList(parsed.lessons, maxLessons)) {
       if (!(l.pattern || l.title)) continue
@@ -116,6 +117,7 @@ export async function reflectTaskAfter({ config, llm, root, taskId, reason = 'tr
         }),
       )
       if (res && res.ok) written.push({ kind: 'lesson', id: res.id, action: res.action })
+      else writeFailures += 1
     }
     for (const d of normalizeList(parsed.decisions, maxDecisions)) {
       if (!(d.topic || d.choice)) continue
@@ -131,6 +133,13 @@ export async function reflectTaskAfter({ config, llm, root, taskId, reason = 'tr
         }),
       )
       if (res && res.ok) written.push({ kind: 'decision', id: res.id, action: res.action })
+      else writeFailures += 1
+    }
+    if (writeFailures > 0) {
+      // 有草稿没写进去（例如被拒绝/校验失败）就不能记成“已反思”：否则摘要不变时
+      // 后续触发会被 unchanged/cooldown 永远跳过，草稿无声丢失。
+      console.error(`[dsh-project-memory] reflection draft write failed for ${taskId}: ${writeFailures} item(s)`)
+      return { ok: false, skipped: 'write-failed', written }
     }
     // 标记反思进度（冷却/摘要以磁盘为准）
     const now = new Date().toISOString()

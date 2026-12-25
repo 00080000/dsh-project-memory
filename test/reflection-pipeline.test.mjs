@@ -122,4 +122,44 @@ const ROUTE = { provider: 'test', model: 'test-model' }
   ok('LLM 异常/缺失 → 静默跳过，不抛')
 }
 
+// --- 6. 已归档任务：反思草稿照常写入（归档即收割），不进 project 池 ---
+{
+  const { root, store } = newProject()
+  store.updateTask('tsk_r', { archived: true })
+  store.commit(() => 0)
+  const counter = {}
+  const config = { memoryDir: '.dsh-project-memory', reflection: { enabled: true, cooldownMs: 3600000 }, insight: { globalFile: path.join(root, 'global.json') } }
+  const res = await reflectTaskAfter({ config, llm: llmReturning(JSON_BODY, counter), root, taskId: 'tsk_r', reason: 'archive', route: ROUTE })
+  assert.equal(res.ok, true)
+  assert.equal(res.written.length, 2)
+  assert.equal(counter.calls, 1)
+  const reloaded = new ProjectMemoryStore(path.join(root, '.dsh-project-memory')).load()
+  const archived = reloaded.getTask('tsk_r')
+  assert.equal(archived.archived, true)
+  assert.equal((archived.insights || []).length, 2, '归档任务也能写入反思草稿')
+  assert.ok(archived.insights.every((i) => i.source === 'reflect' && i.draft === true))
+  assert.ok(archived.reflection && archived.reflection.lastAt)
+  assert.equal(reloaded.insightItems().length, 0, '反思草稿不进入 project 池')
+  ok('已归档任务：反思草稿照常写入，不丢失收割')
+}
+
+// --- 7. 草稿写入被拒：不记录反思进度，后续触发还能补 ---
+{
+  const { root } = newProject()
+  const counter = {}
+  const config = { memoryDir: '.dsh-project-memory', reflection: { enabled: true, cooldownMs: 3600000 }, insight: { globalFile: path.join(root, 'global.json') } }
+  const bad = JSON.stringify({
+    lessons: [{ pattern: 'api_key: sk-1234567890abcdef1234567890abcdef', fix: 'x' }],
+    decisions: [],
+  })
+  const res = await reflectTaskAfter({ config, llm: llmReturning(bad, counter), root, taskId: 'tsk_r', reason: 'archive', route: ROUTE })
+  assert.equal(res.ok, false)
+  assert.equal(res.skipped, 'write-failed')
+  assert.equal(counter.calls, 1)
+  const stored = new ProjectMemoryStore(path.join(root, '.dsh-project-memory')).load().getTask('tsk_r')
+  assert.equal(stored.reflection, undefined, '写失败不能记成已反思')
+  assert.equal((stored.insights || []).length, 0)
+  ok('反思草稿写入失败：不记进度，后续触发可重试')
+}
+
 console.log(`\nreflection-pipeline tests: ${passed} passed`)

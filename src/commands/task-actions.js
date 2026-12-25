@@ -270,6 +270,17 @@ async function archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRe
             } else {
               return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
             }
+          } else if (err?.code === 'TEAM_TASK_DELETED'
+            || err?.code === 'TEAM_TASK_NOT_FOUND'
+            || err?.code === 'TEAM_TASK_STALE_REVISION') {
+            // 读取后、删除前任务被并发删掉：重读墓碑/不存在，按“宿主任务已不存在”收尾本地锚点；
+            // 修订过期但任务仍在时仍报错，避免把真正的并发修改当删除吞掉。
+            const after = resolveTeamTask({ agent }, hostTaskId, { includeDeleted: true })
+            const gone = (after.ok && after.view.status === 'deleted') || after.reason === 'not-found'
+            if (!gone) {
+              return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
+            }
+            degradeNote = '宿主团队任务已不存在'
           } else {
             return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
           }

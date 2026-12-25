@@ -57,10 +57,13 @@ function teamService(views, { fail, failUpdate, applyDeleteOnFail = false } = {}
       calls.push(request)
       if (failUpdate) {
         if (applyDeleteOnFail && request.action === 'delete' && views[request.taskId]) {
-          views[request.taskId] = {
-            ...views[request.taskId],
-            revision: views[request.taskId].revision + 1,
-            status: 'deleted',
+          if (applyDeleteOnFail === 'remove') delete views[request.taskId]
+          else {
+            views[request.taskId] = {
+              ...views[request.taskId],
+              revision: views[request.taskId].revision + 1,
+              status: 'deleted',
+            }
           }
         }
         throw failUpdate
@@ -969,7 +972,7 @@ async function waitFor(predicate, label, timeoutMs = 5000) {
   ok('本地任务切团队任务：旧任务 switch-away 反思照常触发')
 }
 
-// ---- 19h. 归档团队任务：archive 反思钩子照常触发（归档后草稿写回受既有归档守卫限制，另见 reflectTaskAfter） ----
+// ---- 19h. 归档团队任务：archive 反思钩子照常触发，草稿确实写到归档锚点上 ----
 {
   const { root, dir } = newProject()
   const anchorId = 'team:team-root:task-10'
@@ -1004,8 +1007,106 @@ async function waitFor(predicate, label, timeoutMs = 5000) {
   await waitFor(() => Boolean(loadStore(dir).getTask(anchorId).reflection?.lastAt), 'archive reflection write')
   const stored = loadStore(dir).getTask(anchorId)
   assert.equal(stored.archived, true, '归档后锚点归档')
-  assert.ok(stored.reflection?.lastAt, '反思进度已记录（钩子执行完成）')
-  ok('团队任务归档：archive 反思钩子照常触发')
+  assert.ok(stored.reflection?.lastAt, '反思进度已记录')
+  assert.ok((stored.insights || []).some((i) => i.source === 'reflect' && i.draft === true && i.pattern === '切走前的教训'),
+    '归档锚点收到反思草稿（不再空转后只记已反思）')
+  ok('团队任务归档：archive 反思钩子触发且草稿落盘')
+}
+
+// ---- 19i. 本地任务归档：反思草稿同样写到归档任务上 ----
+{
+  const { root, dir } = newProject()
+  const lead = makeExec(root, 's_lead')
+  const now = new Date().toISOString()
+  const store = loadStore(dir)
+  store.addTask({
+    id: 'tsk_arc', title: '待归档本地任务', projectRoot: root,
+    steps: [{ content: '做完了', status: 'completed' }], files: ['src/a.js'], archived: false,
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.setBinding('s_lead', 'tsk_arc')
+  store.save()
+
+  const refl = reflector()
+  const reflectConfig = {
+    ...config,
+    reflection: { enabled: true, cooldownMs: 0 },
+    llm: { provider: 'test', model: 'test-model' },
+  }
+  const res = await taskCommandDefinition(reflectConfig, { llm: refl.llm }).handler({
+    agent: lead.exec.agent, rawInput: 'archive tsk_arc',
+  })
+  assert.equal(res.kind, 'success')
+  await waitFor(() => refl.calls.length > 0, 'local archive reflection call')
+  assert.equal(refl.calls.length, 1)
+  assert.match(JSON.stringify(refl.calls[0].messages), /archive/)
+  await waitFor(() => Boolean(loadStore(dir).getTask('tsk_arc').reflection?.lastAt), 'local archive reflection write')
+  const stored = loadStore(dir).getTask('tsk_arc')
+  assert.equal(stored.archived, true)
+  assert.ok((stored.insights || []).some((i) => i.source === 'reflect' && i.draft === true),
+    '归档本地任务也收到反思草稿')
+  ok('本地任务归档：反思草稿写入归档任务')
+}
+
+// ---- 19j. 归档并发删除：DELETED / NOT_FOUND / 修订过期但已删，都要收尾本地锚点 ----
+{
+  const cases = [
+    { code: 'TEAM_TASK_DELETED', apply: true, message: 'team task "task-11" is deleted' },
+    { code: 'TEAM_TASK_NOT_FOUND', apply: 'remove', message: 'team task "task-11" not found' },
+    { code: 'TEAM_TASK_STALE_REVISION', apply: true, message: 'stale team task "task-11" revision 2; current revision is 3' },
+  ]
+  for (const c of cases) {
+    const { root, dir } = newProject()
+    const anchorId = 'team:team-root:task-11'
+    const views = { 'task-11': teamView('task-11', '并发已删任务') }
+    const err = Object.assign(new Error(c.message), { code: c.code })
+    const service = teamService(views, { failUpdate: err, applyDeleteOnFail: c.apply })
+    const lead = makeExec(root, 's_lead', service)
+    const now = new Date().toISOString()
+    const store = loadStore(dir)
+    store.addTask({
+      id: anchorId, teamId: 'team-root', teamTaskId: 'task-11', title: '并发已删任务',
+      steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+      createdAt: now, updatedAt: now, lastActiveAt: now,
+    })
+    store.setBinding('s_lead', anchorId)
+    store.save()
+
+    const res = await taskCommandDefinition(config, {}).handler({ agent: lead.exec.agent, rawInput: 'archive task-11' })
+    assert.equal(res.kind, 'success', `${c.code} 应确认宿主任务已不存在并成功收尾`)
+    assert.match(res.text, /已归档团队任务 task-11「并发已删任务」/)
+    assert.match(res.text, /宿主团队任务已不存在/)
+    assert.equal(service.calls.length, 1)
+    const after = loadStore(dir)
+    assert.equal(after.getTask(anchorId).archived, true, `${c.code} 后归档本地锚点`)
+    assert.equal(after.getBoundTaskId('s_lead'), undefined, `${c.code} 后解绑`)
+  }
+
+  // 对照：修订过期但任务仍存活（被并发编辑）→ 仍是可重试错误，不能误当删除归档。
+  {
+    const { root, dir } = newProject()
+    const anchorId = 'team:team-root:task-11'
+    const views = { 'task-11': teamView('task-11', '并发已编辑任务', { revision: 2 }) }
+    const stale = Object.assign(new Error('stale team task "task-11" revision 1; current revision is 2'), { code: 'TEAM_TASK_STALE_REVISION' })
+    const service = teamService(views, { failUpdate: stale })
+    const lead = makeExec(root, 's_lead', service)
+    const now = new Date().toISOString()
+    const store = loadStore(dir)
+    store.addTask({
+      id: anchorId, teamId: 'team-root', teamTaskId: 'task-11', title: '并发已编辑任务',
+      steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+      createdAt: now, updatedAt: now, lastActiveAt: now,
+    })
+    store.setBinding('s_lead', anchorId)
+    store.save()
+
+    const res = await taskCommandDefinition(config, {}).handler({ agent: lead.exec.agent, rawInput: 'archive task-11' })
+    assert.equal(res.kind, 'error')
+    assert.match(res.text, /归档失败.*刚刚被更新/)
+    assert.equal(loadStore(dir).getTask(anchorId).archived, false, '任务仍存活时不归档')
+    assert.equal(loadStore(dir).getBoundTaskId('s_lead'), anchorId, '任务仍存活时保留绑定')
+  }
+  ok('团队归档并发删除：重读确认后收尾本地锚点；任务仍存活时仍报重试')
 }
 
 // ---- 20. 容量 GC 不归档团队锚点：宿主生命周期管，不是本地容量 ----
