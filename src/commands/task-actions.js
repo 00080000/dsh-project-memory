@@ -1,13 +1,24 @@
 // /task <verb> <taskId> 用户命令：Task Panel 卡片动作（不经模型）。
-//   switch  <taskId>  — 绑定当前会话到该任务（自动解归档），等价 select_task(taskId)
-//   archive <taskId>  — 归档该任务
+//   switch  <taskId>  — 绑定当前会话到该任务（自动解归档）；团队任务还会把任务信息交给模型
+//   archive <taskId>  — 归档该任务；团队任务走宿主共享任务板的 delete（tombstone）
 // 返回值与 /tasks 同一快照文本（含 JSON 载荷），面板解析后即时刷新，无需再跑一次 /tasks。
 import { taskStoreFor, projectRootFor, NO_PROJECT_ROOT_NOTE, adoptStepsToSession, shouldAdoptToHost } from '../setup/taskbridge.js'
 import { renderTaskSnapshot, buildTaskPayload } from './tasks.js'
 import { fireReflect } from '../reflection-pipeline.js'
 import { resolveRoute } from '../llm-route.js'
 import { fencedJson, invocationContext } from './invocation.js'
-import { recheckTeamAnchor, taskVisibility, taskVisibleTo } from '../setup/team-task.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import {
+  ensureTeamTaskRecord,
+  isTeamTaskId,
+  recheckTeamAnchor,
+  resolveTeamTask,
+  taskVisibility,
+  taskVisibleTo,
+  teamIdOf,
+  teamMemoryTaskId,
+  teamServiceOf,
+} from '../setup/team-task.js'
 import { STEP_STATUSES, sortTasksByRecency, stepContent, stepProgress, stepStatus } from '../util/task-view.js'
 import { buildTeamView } from '../team-view.js'
 
@@ -22,6 +33,240 @@ function teamStepsError(task) {
 function describeTask(t) {
   const { done, total } = stepProgress(t)
   return `「${t.title}」（步骤 ${done}/${total}）`
+}
+
+const TEAM_PROMPT_DESCRIPTION_MAX = 4000
+const TEAM_STATUS_LABELS = { pending: '待处理', in_progress: '进行中', completed: '已完成' }
+
+function oneLine(value, max = 500) {
+  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+function stringList(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item) : []
+}
+
+/**
+ * 团队任务的“切换到此任务”= 把任务信息交给模型，由模型自己重建待办。
+ * 团队任务没有本地步骤，锚点只承载任务级记忆；不要在这里伪造步骤或推空宿主 todo。
+ * @param {object} view - 宿主 TeamTaskView，或降级时由本地锚点拼出的同形对象。
+ * @param {{hostAvailable?: boolean}} [opts]
+ * @returns {string} 作为 user 消息发给模型的任务切换说明。
+ */
+export function teamSwitchPrompt(view, { hostAvailable = true } = {}) {
+  const id = typeof view?.id === 'string' ? view.id : ''
+  const subject = oneLine(view?.subject, 500) || id
+  const status = typeof view?.status === 'string' ? view.status : 'pending'
+  const owner = oneLine(view?.ownerName || view?.ownerId, 200)
+  const description = typeof view?.description === 'string' ? view.description.trim() : ''
+  const blockedBy = stringList(view?.blockedBy)
+  const writeScopes = stringList(view?.writeScopes)
+  const warnings = stringList(view?.writeScopeWarnings)
+  const lines = [
+    `请切换到团队任务 ${id}「${subject}」，并基于以下信息继续推进。`,
+    '',
+    `任务 id：${id}`,
+    `状态：${TEAM_STATUS_LABELS[status] || status}（${status}）`,
+    `负责人：${owner || '未分配'}`,
+  ]
+  if (blockedBy.length) lines.push(`阻塞于：${blockedBy.join(', ')}`)
+  if (writeScopes.length) lines.push(`写域：${writeScopes.join(', ')}`)
+  if (warnings.length) lines.push(`写域提示：${warnings.join('；')}`)
+  if (description) {
+    const truncated = description.length > TEAM_PROMPT_DESCRIPTION_MAX
+    lines.push('', '任务描述：', truncated ? `${description.slice(0, TEAM_PROMPT_DESCRIPTION_MAX)}…` : description)
+    if (truncated) lines.push('（描述已截断，完整内容请用 team_task_get 查看。）')
+  }
+  lines.push('')
+  if (hostAvailable) {
+    lines.push(
+      '当前会话已绑定该团队任务的记忆作用域。请先用 team_task_get 读取最新状态与修订，'
+      + '再用 todo_write 重建 todo 清单并继续执行；任务状态、负责人和步骤以共享任务板为准，不要依赖本地任务步骤。'
+      + '任务尚未分配且可开始时可以自行认领；若被依赖阻塞或已有人负责，先等待或协调。',
+    )
+  } else {
+    lines.push('团队任务服务暂时不可用，以上信息来自本地任务记忆锚点。请按现有信息判断能否继续；需要访问共享任务板时向用户说明。')
+  }
+  return lines.join('\n')
+}
+
+/** 宿主更新团队任务失败时的可读错误；归属/依赖/修订错误直接告诉用户怎么办。 */
+function teamArchiveError(err, subject) {
+  switch (err?.code) {
+    case 'TEAM_TASK_NOT_FOUND':
+      return `[task] 团队任务已不存在: ${subject}`
+    case 'TEAM_TASK_DELETED':
+      return `[task] 团队任务已归档: ${subject}`
+    case 'TEAM_TASK_HAS_DEPENDENTS':
+      return `[task] 无法归档「${subject}」：仍有其他任务依赖它`
+    case 'TEAM_TASK_UNAUTHORIZED':
+    case 'TEAM_LEAD_REQUIRED':
+      return `[task] 无法归档「${subject}」：只有任务负责人或 lead 可以归档`
+    case 'TEAM_TASK_STALE_REVISION':
+      return `[task] 归档失败：「${subject}」刚刚被更新，请重试`
+    case 'TEAM_DISABLED':
+      return `[task] 团队模式已关闭，无法归档团队任务「${subject}」`
+    default:
+      return `[task] 归档团队任务失败「${subject}」: ${err?.message || err}`
+  }
+}
+
+/** 异步团队动作的兜底：把 reject 归一成与同步分支一致的错误结果（外层 try/catch 接不到 Promise）。 */
+function asTaskError(promise) {
+  return promise.catch((err) => ({ kind: 'error', text: `[task] ${err?.message || err}` }))
+}
+
+/** 只归档本地记忆锚点并解绑；用于宿主服务不可用时的兜底与宿主删除后的幂等收尾。 */
+function archiveLocalTeamAnchor(store, anchor) {
+  if (!anchor) return false
+  let changed = false
+  if (!anchor.archived) {
+    anchor.archived = true
+    changed = true
+  }
+  if (store.removeBindingsForTask(anchor.id)) changed = true
+  if (changed) {
+    anchor.updatedAt = new Date().toISOString()
+    store.markTasksDirty()
+    store.save()
+  }
+  return changed
+}
+
+/**
+ * 切换团队任务：解析宿主任务 → 建/复用本地记忆锚点 → 绑定本会话 → 给模型发一条
+ * 含任务信息的消息（觉醒下一轮），由模型自己重建 todo 并推进。
+ */
+async function switchTeamTask({ config, cwd, sid, store, agent, taskId, localRecord = null }) {
+  const now = new Date().toISOString()
+  let anchor = localRecord
+  let hostTaskId = null
+  let teamId = null
+  if (isTeamTaskId(taskId)) {
+    hostTaskId = taskId
+    teamId = teamIdOf({ agent })
+    if (!teamId) return { kind: 'error', text: `[task] 无法确定所属团队，不能切换团队任务: ${taskId}` }
+    anchor = store.getTask(teamMemoryTaskId(teamId, taskId)) || null
+  } else {
+    teamId = localRecord?.teamId || teamIdOf({ agent })
+    hostTaskId = localRecord?.teamTaskId || null
+    if (!hostTaskId) return { kind: 'error', text: `[task] 团队任务记录缺少宿主任务 id: ${taskId}` }
+  }
+
+  const resolved = resolveTeamTask({ agent }, hostTaskId)
+  let view = null
+  let degraded = false
+  if (resolved.ok) view = resolved.view
+  else if (resolved.reason === 'not-found') {
+    return { kind: 'error', text: `[task] 团队任务已不存在: ${anchor?.title || hostTaskId}` }
+  } else {
+    degraded = true
+  }
+
+  if (view) {
+    const ensured = ensureTeamTaskRecord(store, view, { teamId, root: projectRootFor(cwd, config), sid, now })
+    anchor = ensured.task
+    if (anchor.archived) anchor.archived = false
+  } else if (!anchor || anchor.archived) {
+    return { kind: 'error', text: `[task] 读取团队任务失败，且没有可用的本地记忆锚点: ${hostTaskId}` }
+  }
+
+  const notify = typeof agent?.followup === 'function'
+    ? (message) => agent.followup(message)
+    : typeof agent?.steer === 'function'
+      ? (message) => agent.steer(message)
+      : null
+  if (!notify) {
+    return { kind: 'error', text: '[task] 当前宿主不支持向模型发送任务信息，未切换团队任务' }
+  }
+
+  if (sid) store.setBinding(sid, anchor.id)
+  anchor.updatedAt = now
+  anchor.lastActiveAt = now
+  if (sid) anchor.lastSessionId = sid
+  store.markTasksDirty()
+  store.save()
+
+  const promptView = view || {
+    id: hostTaskId,
+    subject: anchor.title,
+    status: anchor.teamTaskStatus || 'pending',
+    ownerName: anchor.teamOwnerName || null,
+    description: '',
+    blockedBy: [],
+    writeScopes: stringList(anchor.teamWriteScopes),
+    writeScopeWarnings: [],
+  }
+  const note = `已切换到团队任务 ${hostTaskId}「${anchor.title}」，任务信息已交给模型，由模型重建待办并继续。`
+    + `${degraded ? '（宿主团队服务不可用，使用本地记忆锚点）' : ''}`
+    + `${sid ? '' : '（拿不到会话 id，未持久绑定）'}`
+  const result = withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
+  try {
+    notify(createUserMessage({
+      content: [{ type: 'text', text: teamSwitchPrompt(promptView, { hostAvailable: !degraded }) }],
+      source: { kind: 'user' },
+    }))
+  } catch (err) {
+    return { kind: 'error', text: `[task] 已绑定团队任务，但通知模型失败: ${err?.message || err}` }
+  }
+  return result
+}
+
+/**
+ * 归档团队任务：宿主共享任务板执行 delete（tombstone，实际上就是团队任务的归档语义），
+ * 随后幂等归档本地记忆锚点并解绑。宿主服务不可用或任务已不在时只归档本地锚点。
+ */
+async function archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRecord = null }) {
+  let anchor = localRecord
+  let hostTaskId = null
+  if (isTeamTaskId(taskId)) {
+    hostTaskId = taskId
+    const teamId = teamIdOf({ agent })
+    if (teamId) anchor = store.getTask(teamMemoryTaskId(teamId, taskId)) || null
+  } else {
+    hostTaskId = localRecord?.teamTaskId || null
+  }
+  if (!hostTaskId) return { kind: 'error', text: `[task] 无法归档团队任务: ${taskId}` }
+  const title = anchor?.title || hostTaskId
+
+  let hostDeleted = false
+  let degradeNote = ''
+  if (agent) {
+    const resolved = resolveTeamTask({ agent }, hostTaskId)
+    if (resolved.ok) {
+      const service = teamServiceOf({ agent })
+      if (!service || typeof service.updateTask !== 'function') {
+        degradeNote = '宿主不支持修改团队任务，仅归档本地记忆锚点'
+      } else {
+        try {
+          await service.updateTask(agent, {
+            taskId: hostTaskId,
+            expectedRevision: resolved.view.revision,
+            action: 'delete',
+          })
+          hostDeleted = true
+        } catch (err) {
+          return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
+        }
+      }
+    } else if (resolved.reason === 'not-found') {
+      degradeNote = '宿主团队任务已不存在'
+    } else {
+      degradeNote = '宿主团队服务不可用，仅归档本地记忆锚点'
+    }
+  } else {
+    degradeNote = '当前没有可用会话，仅归档本地记忆锚点'
+  }
+
+  if (!hostDeleted && (!anchor || anchor.archived)) {
+    return { kind: 'error', text: anchor ? `[task] 已归档: ${title}` : `[task] 找不到团队任务: ${taskId}` }
+  }
+  archiveLocalTeamAnchor(store, anchor)
+  const note = hostDeleted
+    ? `已归档团队任务 ${hostTaskId}「${title}」（宿主共享任务板已移除）`
+    : `已归档团队任务 ${hostTaskId}「${title}」（${degradeNote || '仅本地记忆锚点'}）`
+  return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
 }
 
 /**
@@ -221,8 +466,14 @@ export function taskCommandDefinition(config, ctx) {
         }
 
         if (verb === 'switch') {
+          if (isTeamTaskId(taskId)) {
+            return asTaskError(switchTeamTask({ config, cwd, sid, store, agent, taskId }))
+          }
           const task = store.getTask(taskId)
           if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: `[task] 找不到任务: ${taskId}（/tasks 查看）` }
+          if (task.teamTaskId) {
+            return asTaskError(switchTeamTask({ config, cwd, sid, store, agent, taskId, localRecord: task }))
+          }
           // 原始锚点不经过宿主视图：绑定前补一次复核，宿主已删的任务不再切进来。
           const check = recheckTeamAnchor({ agent }, task)
           if (!check.ok && check.reason === 'not-found') return { kind: 'error', text: `[task] 团队任务已不存在: ${task.title}` }
@@ -251,8 +502,14 @@ export function taskCommandDefinition(config, ctx) {
         }
 
         if (verb === 'archive') {
+          if (isTeamTaskId(taskId)) {
+            return asTaskError(archiveTeamTask({ config, cwd, sid, store, agent, taskId }))
+          }
           const task = store.getTask(taskId)
           if (!task || !taskVisibleTo(task, { agent })) return { kind: 'error', text: `[task] 找不到任务: ${taskId}（/tasks 查看）` }
+          if (task.teamTaskId) {
+            return asTaskError(archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRecord: task }))
+          }
           if (task.archived) return { kind: 'error', text: `[task] 已归档: ${task.title}` }
           task.archived = true
           task.updatedAt = new Date().toISOString()

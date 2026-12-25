@@ -459,7 +459,13 @@ function TaskPanelView({ ctx }: { ctx: any }) {
       {syncError && <div className={css.notice}>{t('panel.sync-failed')}: {syncError}</div>}
 
       {view === 'team' ? (
-        <TeamViewPage team={data.team} t={t} />
+        <TeamViewPage
+          team={data.team}
+          t={t}
+          syncing={syncing}
+          onSwitch={(taskId) => handleAction('switch', taskId)}
+          onArchive={(taskId) => handleAction('archive', taskId)}
+        />
       ) : view !== 'task' ? (
         <MemoryView ctx={ctx} sessionId={sessionId} scope={view as InsightScope} root={data.root ?? null} boundTaskId={data.boundTaskId} showHints={showHints} t={t} />
       ) : activeTasks.length === 0 ? (

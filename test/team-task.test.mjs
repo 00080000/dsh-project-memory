@@ -39,8 +39,10 @@ function newProject() {
 }
 
 /** 假 agentTeams 服务：同一棵树的 lead/队友读同一块板；未知 id 按宿主契约抛 TEAM_TASK_NOT_FOUND。 */
-function teamService(views, { fail } = {}) {
+function teamService(views, { fail, failUpdate } = {}) {
+  const calls = []
   return {
+    calls,
     getTask(_caller, id) {
       if (fail) throw fail
       const view = views[id]
@@ -50,6 +52,28 @@ function teamService(views, { fail } = {}) {
         throw err
       }
       return view
+    },
+    async updateTask(_caller, request) {
+      calls.push(request)
+      if (failUpdate) throw failUpdate
+      const view = views[request.taskId]
+      if (!view) {
+        const err = new Error(`team task "${request.taskId}" not found`)
+        err.code = 'TEAM_TASK_NOT_FOUND'
+        throw err
+      }
+      if (typeof request.expectedRevision === 'number' && request.expectedRevision !== view.revision) {
+        const err = new Error(`stale team task "${request.taskId}" revision ${request.expectedRevision}`)
+        err.code = 'TEAM_TASK_STALE_REVISION'
+        throw err
+      }
+      const next = {
+        ...view,
+        revision: view.revision + 1,
+        ...(request.action === 'delete' ? { status: 'deleted' } : {}),
+      }
+      views[request.taskId] = next
+      return next
     },
   }
 }
@@ -65,9 +89,11 @@ function teamView(id, subject, extra = {}) {
 /** 工具执行上下文：agent 是调用者（getTask 的 caller），ctx 只提供 agentTeams。 */
 function makeExec(root, id, team, teamRoot = 'team-root') {
   const appended = []
+  const followed = []
   const agent = {
     id,
     session: { id, header: { cwd: root }, append: (...args) => appended.push(args) },
+    followup: (message) => followed.push(message),
   }
   if (team) {
     agent.ctx = {
@@ -79,7 +105,7 @@ function makeExec(root, id, team, teamRoot = 'team-root') {
       },
     }
   }
-  return { exec: { agent }, appended }
+  return { exec: { agent }, appended, followed }
 }
 
 const loadStore = (dir) => new ProjectMemoryStore(dir).load()
@@ -622,11 +648,18 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   })
   const handler = taskCommandDefinition(config, {}).handler
 
-  const switched = handler(invocation(`switch ${anchorId}`))
+  const switched = await handler(invocation(`switch ${anchorId}`))
   assert.equal(switched.kind, 'success')
   assert.equal(appended.filter((a) => a[0] === 'todo/write').length, 0,
     '面板 switch 团队锚点也不能推空清单（否则清掉成员自己的 todo）')
-  assert.match(switched.text, /团队任务只共享任务级记忆/)
+  assert.equal(lead.followed.length, 1, '切换团队任务给模型发一条任务信息')
+  const switchMessage = lead.followed[0]
+  assert.equal(switchMessage.role, 'user')
+  assert.equal(switchMessage.source.kind, 'user')
+  assert.match(switchMessage.content[0].text, /请切换到团队任务 task-2「迁移鉴权」/)
+  assert.match(switchMessage.content[0].text, /todo_write 重建 todo 清单/)
+  assert.match(switched.text, /已切换到团队任务 task-2「迁移鉴权」/)
+  assert.match(switched.text, /任务信息已交给模型/)
 
   const todos = handler(invocation('todos [{"content":"成员清单","status":"pending"}]'))
   assert.equal(todos.kind, 'error')
@@ -646,9 +679,145 @@ const readTasks = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'u
   const card = buildEntryContent(loadStore(dir).getTask(anchorId), {})
   assert.match(card, /进度: 见宿主团队任务板/, '注入卡也不留空的“进度:”')
 
-  const archived = handler(invocation(`archive ${anchorId}`))
-  assert.match(archived.text, /仅本地记忆锚点，宿主团队任务未变/)
-  ok('面板动作与注入卡：团队锚点不接受步骤编辑，宿主任务说明清楚')
+  const archived = await handler(invocation(`archive ${anchorId}`))
+  assert.equal(archived.kind, 'success')
+  assert.match(archived.text, /已归档团队任务 task-2「新名」/)
+  assert.match(archived.text, /宿主共享任务板已移除/)
+  assert.equal(views['task-2'].status, 'deleted', '归档走宿主共享任务板的 delete（tombstone）')
+  assert.equal(loadStore(dir).getTask(anchorId).archived, true, '本地记忆锚点同步归档')
+  assert.equal(loadStore(dir).getBoundTaskId('s_lead'), undefined, '归档同时解绑当前会话')
+  ok('面板动作与注入卡：团队锚点不接受步骤编辑，切换通知模型、归档同步宿主')
+}
+
+// ---- 19b. 团队页动作：raw task-<n> 切换（无锚点懒建）与归档（含无锚点任务/依赖错误） ----
+{
+  const { root, dir } = newProject()
+  const views = {
+    'task-3': teamView('task-3', '接入团队任务', {
+      status: 'pending',
+      ownerId: undefined,
+      ownerName: undefined,
+      description: '先在面板里切换，再由模型重建 todo。',
+      blockedBy: ['task-2'],
+      writeScopes: ['src/team-view.js'],
+      writeScopeWarnings: ['写域与 task-2 重叠'],
+    }),
+    'task-4': teamView('task-4', '没有本地锚点的任务'),
+  }
+  const service = teamService(views)
+  const lead = makeExec(root, 's_lead', service)
+  const handler = taskCommandDefinition(config, {}).handler
+  const inv = (rawInput) => ({ agent: lead.exec.agent, rawInput })
+
+  const switched = await handler(inv('switch task-3'))
+  assert.equal(switched.kind, 'success')
+  assert.equal(lead.followed.length, 1, '切换给模型发一条消息')
+  const msg = lead.followed[0].content[0].text
+  assert.match(msg, /请切换到团队任务 task-3「接入团队任务」/)
+  assert.match(msg, /状态：待处理（pending）/)
+  assert.match(msg, /负责人：未分配/)
+  assert.match(msg, /阻塞于：task-2/)
+  assert.match(msg, /写域：src\/team-view\.js/)
+  assert.match(msg, /写域提示：写域与 task-2 重叠/)
+  assert.match(msg, /先在面板里切换，再由模型重建 todo/)
+  assert.match(msg, /team_task_get/)
+  const anchorId = 'team:team-root:task-3'
+  const store = loadStore(dir)
+  assert.equal(store.getBoundTaskId('s_lead'), anchorId, 'raw 团队 id 会懒建记忆锚点并绑定本会话')
+  assert.equal(store.getTask(anchorId).teamTaskId, 'task-3')
+  assert.equal(lead.appended.filter((a) => a[0] === 'todo/write').length, 0, '团队任务不推空 todo')
+  const snapshot = tasksCommandDefinition(config, {}).handler(inv('/tasks'))
+  assert.match(snapshot.text, /当前绑定团队任务 task-3/, '快照标出已切换的团队任务')
+  const payload = JSON.parse(snapshot.text.match(/```json\n([\s\S]*?)\n```/)[1])
+  assert.equal(payload.team.tasks.find((task) => task.id === 'task-3')?.current, true)
+
+  const archived = await handler(inv('archive task-3'))
+  assert.equal(archived.kind, 'success')
+  assert.match(archived.text, /已归档团队任务 task-3「接入团队任务」/)
+  assert.match(archived.text, /宿主共享任务板已移除/)
+  assert.deepEqual(service.calls[0], { taskId: 'task-3', expectedRevision: 1, action: 'delete' })
+  assert.equal(views['task-3'].status, 'deleted')
+  assert.equal(loadStore(dir).getTask(anchorId).archived, true, '归档同步本地锚点')
+  assert.equal(loadStore(dir).getBoundTaskId('s_lead'), undefined, '归档解绑当前会话')
+
+  // 没有本地锚点的宿主任务也可以直接归档：只删宿主任务，不为它凭空建锚点。
+  const archived4 = await handler(inv('archive task-4'))
+  assert.equal(archived4.kind, 'success')
+  assert.equal(service.calls[1].taskId, 'task-4')
+  assert.equal(views['task-4'].status, 'deleted')
+  assert.equal(loadStore(dir).getTask('team:team-root:task-4'), undefined, '归档不凭空建锚点')
+  ok('团队页 raw 任务：切换懒建锚点并通知模型；归档删宿主任务并清理锚点')
+}
+
+// ---- 19c. 团队归档失败要原样挡回，不能把本地锚点偷偷归档成“看起来成功” ----
+{
+  const { root, dir } = newProject()
+  const views = {
+    'task-6': teamView('task-6', '仍被后续任务依赖', { revision: 2 }),
+  }
+  const service = teamService(views, {
+    failUpdate: Object.assign(new Error('still blocks task-7'), { code: 'TEAM_TASK_HAS_DEPENDENTS' }),
+  })
+  const lead = makeExec(root, 's_lead', service)
+  const anchorId = 'team:team-root:task-6'
+  const store = loadStore(dir)
+  store.addTask({
+    id: anchorId, teamId: 'team-root', teamTaskId: 'task-6', title: '仍被后续任务依赖',
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastActiveAt: new Date().toISOString(),
+  })
+  store.setBinding('s_lead', anchorId)
+  store.save()
+
+  const res = await taskCommandDefinition(config, {}).handler({ agent: lead.exec.agent, rawInput: 'archive task-6' })
+  assert.equal(res.kind, 'error')
+  assert.match(res.text, /仍有其他任务依赖它/)
+  assert.equal(loadStore(dir).getTask(anchorId).archived, false, '宿主拒绝时本地锚点保持未归档')
+  assert.equal(loadStore(dir).getBoundTaskId('s_lead'), anchorId, '宿主拒绝时绑定保持不变')
+  ok('团队归档失败：依赖错误直接回报，本地锚点不误归档')
+}
+
+// ---- 19d. 宿主团队服务不可用：切换与归档退回本地记忆锚点，不假装完成宿主操作 ----
+{
+  const { root, dir } = newProject()
+  const now = new Date().toISOString()
+  const anchorId = 'team:team-root:task-8'
+  const store = loadStore(dir)
+  store.addTask({
+    id: anchorId, teamId: 'team-root', teamTaskId: 'task-8', title: '离线任务',
+    teamTaskStatus: 'in_progress', teamOwnerName: 'mate', teamWriteScopes: ['docs'],
+    steps: null, files: [], fileMeta: {}, archived: false, insights: [],
+    createdAt: now, updatedAt: now, lastActiveAt: now,
+  })
+  store.save()
+  const followed = []
+  const agent = {
+    id: 's_off',
+    session: { id: 's_off', header: { cwd: root }, append() {} },
+    followup: (message) => followed.push(message),
+    ctx: {
+      get(name) {
+        if (name === 'agentTeams') return { getTask() { throw new Error('journal unavailable') } }
+        if (name === 'subagents') return { rootOf: () => ({ session: { id: 'team-root' } }) }
+        return undefined
+      },
+    },
+  }
+  const handler = taskCommandDefinition(config, {}).handler
+
+  const switched = await handler({ agent, rawInput: 'switch task-8' })
+  assert.equal(switched.kind, 'success')
+  assert.match(switched.text, /宿主团队服务不可用，使用本地记忆锚点/)
+  assert.equal(followed.length, 1)
+  assert.match(followed[0].content[0].text, /团队任务服务暂时不可用/)
+  assert.match(followed[0].content[0].text, /写域：docs/)
+
+  const archived = await handler({ agent, rawInput: 'archive task-8' })
+  assert.equal(archived.kind, 'success')
+  assert.match(archived.text, /仅归档本地记忆锚点/)
+  assert.equal(loadStore(dir).getTask(anchorId).archived, true)
+  assert.equal(loadStore(dir).getBoundTaskId('s_off'), undefined)
+  ok('宿主团队服务不可用：切换/归档退回本地记忆锚点，消息说明降级')
 }
 
 // ---- 20. 容量 GC 不归档团队锚点：宿主生命周期管，不是本地容量 ----

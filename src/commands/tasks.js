@@ -70,7 +70,7 @@ export function renderTaskSnapshot(config, cwd, sid, exec = null) {
   const store = new ProjectMemoryStore(memoryRootFor(root, config.memoryDir)).load()
   const visible = exec ? taskVisibility(exec) : null
   const allTasks = visible ? store.getTasks().filter(visible) : store.getTasks()
-  // 团队任务从工作流页移走：它们是宿主任务板的镜像，统一进只读团队页。
+  // 团队任务从工作流页移走：它们是宿主任务板的镜像，统一进团队页。
   const localTasks = allTasks.filter((task) => !task.teamTaskId)
   // 最近活跃的在前：面板/`/tasks`/list_tasks 三处同一份顺序（见 util/task-view.js）。
   const boundId = sid ? store.getBoundTaskId(sid) : null

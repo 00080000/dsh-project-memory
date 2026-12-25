@@ -89,9 +89,16 @@ window.__ModuleLoader__.load({
 			"team.title": "团队任务",
 			"team.empty": "团队里还没有任务",
 			"team.empty-desc": "开启智能体团队协作并创建任务后，共享任务板会出现在这里",
-			"team.disabled": "团队模式已关闭，下面是历史任务（只读）",
+			"team.disabled": "团队模式已关闭，下面是历史任务",
 			"team.degraded": "宿主团队服务不可用，任务来自本地记忆锚点",
+			"team.details": "详细",
+			"team.detailsTitle": "任务详情",
+			"team.closeDetails": "关闭任务详情",
 			"team.current": "当前",
+			"team.status": "状态",
+			"team.taskId": "任务 ID",
+			"team.expand": "展开全文",
+			"team.collapse": "收起",
 			"team.unowned": "未分配",
 			"team.lastOwner": "最后 owner",
 			"team.owner": "负责人",
@@ -188,7 +195,7 @@ window.__ModuleLoader__.load({
 			"mem.section-label": "任务记忆",
 			"slash.group": "工作流",
 			"slash.tasks-desc": "任务清单：步骤进度、涉及文件、当前会话绑定",
-			"slash.team-desc": "团队任务：宿主共享任务板与任务记忆（只读）",
+			"slash.team-desc": "团队任务：切换、查看详情与归档宿主共享任务",
 			"slash.project-desc": "项目记忆：本项目的教训 / 决策 / 流程",
 			"slash.global-desc": "全局记忆：跨项目的经验条目",
 			"settings.title": "常用设置",
@@ -212,9 +219,16 @@ window.__ModuleLoader__.load({
 			"team.title": "Team Tasks",
 			"team.empty": "No team tasks yet",
 			"team.empty-desc": "Enable agent team collaboration and create a task; the shared board appears here",
-			"team.disabled": "Team mode is off; historical tasks are read-only",
+			"team.disabled": "Team mode is off; showing historical tasks",
 			"team.degraded": "Team service unavailable; tasks come from local memory anchors",
+			"team.details": "Details",
+			"team.detailsTitle": "Task details",
+			"team.closeDetails": "Close task details",
 			"team.current": "Current",
+			"team.status": "Status",
+			"team.taskId": "Task ID",
+			"team.expand": "Show more",
+			"team.collapse": "Show less",
 			"team.unowned": "Unowned",
 			"team.lastOwner": "Last owner",
 			"team.owner": "Owner",
@@ -311,7 +325,7 @@ window.__ModuleLoader__.load({
 			"mem.section-label": "Task memory",
 			"slash.group": "Workflow",
 			"slash.tasks-desc": "Task list: progress, involved files, current session binding",
-			"slash.team-desc": "Team tasks: shared host task board and task memory (read-only)",
+			"slash.team-desc": "Team tasks: switch, inspect, and archive shared host tasks",
 			"slash.project-desc": "Project memory: this project’s lessons / decisions / procedures",
 			"slash.global-desc": "Global memory: experience entries shared across projects",
 			"settings.title": "Common settings",
@@ -1145,7 +1159,7 @@ window.__ModuleLoader__.load({
 			return `${Math.floor(h / 24)}天前`;
 		}
 		// \0dsh-css:src/client/TaskPanel.module.css.mjs
-		const css$2 = ".i54Wjq_panel{pointer-events:auto;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));border:1px solid var(--dsw-alias-border-l2,#7f7f7f4d);border-radius:14px;flex-direction:column;width:380px;max-width:calc(100vw - 24px);max-height:min(70vh,640px);font-family:inherit;animation:.18s ease-out i54Wjq_panelIn;display:flex;position:fixed;overflow:hidden;box-shadow:0 12px 32px #00000029,0 2px 8px #00000014}@keyframes i54Wjq_panelIn{0%{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.i54Wjq_dragHandle{cursor:grab;z-index:1;justify-content:center;align-items:center;height:12px;display:flex;position:absolute;top:0;left:0;right:0}.i54Wjq_dragHandle:active{cursor:grabbing}.i54Wjq_handleGrip{background:var(--dsw-alias-separator-primary,#7f7f7f59);opacity:.8;border-radius:2px;width:32px;height:3px}.i54Wjq_header{border-bottom:1px solid var(--dsw-alias-border-l1,#7f7f7f2e);-webkit-user-select:none;user-select:none;justify-content:space-between;align-items:center;gap:8px;padding:10px 10px 8px 14px;display:flex}.i54Wjq_headerLeft{align-items:center;gap:6px;min-width:0;display:flex}.i54Wjq_headerIcon{color:var(--dsw-alias-label-secondary);flex:none}.i54Wjq_headerTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;margin:0;font-size:13px;font-weight:600;line-height:20px}.i54Wjq_headerRight{align-items:center;gap:2px;margin-left:auto;display:flex}.i54Wjq_hintsOff{opacity:.45}.i54Wjq_hintsOff:hover{opacity:.75}.i54Wjq_counts{color:var(--dsw-alias-label-tertiary);white-space:nowrap;margin-right:4px;font-size:11px;line-height:16px}.i54Wjq_boundBadge{color:var(--dsw-alias-label-primary-foreground,#fff);background:var(--dsw-alias-button-primary-fill,#3a6ef5);white-space:nowrap;border-radius:7px;flex:none;padding:0 6px;font-size:10px;line-height:14px}.i54Wjq_notice{color:var(--dsw-alias-state-warn-label,#b7791f);background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1a);word-break:break-all;border-radius:8px;margin:8px 12px 0;padding:6px 10px;font-size:12px;line-height:18px}.i54Wjq_taskList{scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2,transparent) transparent;flex-direction:column;gap:6px;padding:8px;display:flex;overflow-y:auto}.i54Wjq_emptyState{text-align:center;color:var(--dsw-alias-label-secondary);padding:36px 24px 30px}.i54Wjq_emptyTitle{color:var(--dsw-alias-label-primary);margin:0 0 6px;font-size:13px;font-weight:600}.i54Wjq_emptyDesc{color:var(--dsw-alias-label-tertiary);margin:0;font-size:12px;line-height:20px}.i54Wjq_syncHint{color:var(--dsw-alias-label-dimmed);justify-content:center;align-items:center;gap:6px;margin:10px 0 0;font-size:11px;display:flex}.i54Wjq_card{border:1px solid var(--dsw-alias-border-l1,#7f7f7f29);background:var(--dsw-alias-bg-base,transparent);border-radius:10px;transition:border-color .15s;overflow:hidden}.i54Wjq_cardBound{border-color:var(--dsw-alias-border-l3,#7f7f7f59);box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3,transparent)}.i54Wjq_cardHead{cursor:pointer;text-align:left;background:0 0;border:none;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:8px 10px 7px;display:flex}.i54Wjq_cardHead:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_cardTitleRow{align-items:center;gap:6px;min-width:0;display:flex}.i54Wjq_cardTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:500;line-height:20px;overflow:hidden}.i54Wjq_cardMeta{color:var(--dsw-alias-label-tertiary);flex:none;align-items:center;gap:8px;display:flex}.i54Wjq_progressText{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px}.i54Wjq_updated{color:var(--dsw-alias-label-dimmed);font-size:10px;line-height:14px}.i54Wjq_chevron{color:var(--dsw-alias-label-tertiary);display:inline-flex}.i54Wjq_track{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1f);border-radius:1px;height:2px;margin:0 10px 6px;overflow:hidden}.i54Wjq_trackFill{background:var(--dsw-alias-label-primary-bluish,var(--dsw-alias-button-primary-fill,#3a6ef5));border-radius:1px;height:100%;transition:width .2s}.i54Wjq_cardBody{border-top:1px solid var(--dsw-alias-border-l1,#7f7f7f24);overscroll-behavior:contain;max-height:300px;padding:8px 10px 10px;overflow-y:auto}.i54Wjq_section{margin-bottom:8px}.i54Wjq_section:last-child{margin-bottom:0}.i54Wjq_sectionLabel{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;margin-bottom:4px;font-size:11px;line-height:16px;display:flex}.i54Wjq_sectionCount{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1a);color:var(--dsw-alias-label-tertiary);border-radius:6px;padding:0 5px;font-size:10px;line-height:14px}.i54Wjq_teamPage{flex-direction:column;flex:auto;min-height:0;display:flex}.i54Wjq_teamDot{background:var(--dsw-alias-label-dimmed,#999);border-radius:50%;flex:none;width:8px;height:8px}.i54Wjq_teamDot[data-status=in_progress]{background:var(--dsw-alias-button-primary-fill,#3a6ef5)}.i54Wjq_teamDot[data-status=completed]{background:var(--dsw-alias-state-success-label,#2f855a)}.i54Wjq_teamDot[data-blocked=true]{background:var(--dsw-alias-state-warn-label,#b7791f)}.i54Wjq_teamDescription{color:var(--dsw-alias-label-secondary);white-space:pre-wrap;word-break:break-word;margin:0;font-size:11px;line-height:17px}.i54Wjq_teamMetaLine{color:var(--dsw-alias-label-tertiary);flex-wrap:wrap;gap:4px;margin-bottom:8px;font-size:10px;line-height:15px;display:flex}.i54Wjq_teamTokens{flex-wrap:wrap;gap:4px;display:flex}.i54Wjq_teamToken{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1a);color:var(--dsw-alias-label-secondary);border-radius:4px;padding:0 5px;font-size:10px;line-height:15px}.i54Wjq_teamMemory{flex-direction:column;gap:3px;margin:0;padding:0;list-style:none;display:flex}.i54Wjq_teamMemoryItem{color:var(--dsw-alias-label-secondary);align-items:flex-start;gap:5px;font-size:11px;line-height:17px;display:flex}.i54Wjq_teamMemoryTitle{word-break:break-word;min-width:0}.i54Wjq_teamMemoryMore,.i54Wjq_teamMemoryEmpty{color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:15px}.i54Wjq_stepsList{flex-direction:column;gap:1px;margin:0;padding:0;list-style:none;display:flex}.i54Wjq_stepRow{align-items:flex-start;gap:7px;padding:3px 2px;display:flex}.i54Wjq_stepRow>svg{flex:none;margin-top:2px}.i54Wjq_stepDone{color:var(--dsw-alias-label-dimmed)}.i54Wjq_stepRun{color:var(--dsw-alias-label-primary-bluish,#3a6ef5)}.i54Wjq_stepPending{background:var(--dsw-alias-border-l3,#7f7f7f80);border-radius:50%;flex:none;width:8px;height:8px;margin:5px 3px}.i54Wjq_stepContent{color:var(--dsw-alias-label-secondary);word-break:break-word;white-space:pre-wrap;font-size:12px;line-height:20px}.i54Wjq_stepContentDone{color:var(--dsw-alias-label-dimmed);text-decoration:line-through}.i54Wjq_stepContentRun{color:var(--dsw-alias-label-primary)}.i54Wjq_muted{color:var(--dsw-alias-label-dimmed);font-size:11px;line-height:18px}.i54Wjq_filesList{flex-direction:column;margin:0;padding:0;list-style:none;display:flex}.i54Wjq_fileRow{cursor:pointer;text-align:left;background:0 0;border:none;border-radius:6px;align-items:center;gap:6px;width:100%;padding:3px 4px;display:flex}.i54Wjq_fileRow:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_fileDot{background:var(--dsw-alias-border-l3,#7f7f7f80);border-radius:50%;flex:none;width:5px;height:5px}.i54Wjq_filePath{color:var(--dsw-alias-label-secondary);white-space:nowrap;text-overflow:ellipsis;text-align:left;direction:rtl;font-family:ui-monospace,SF Mono,Menlo,Consolas,monospace;font-size:11px;line-height:18px;overflow:hidden}.i54Wjq_fileLine{color:var(--dsw-alias-label-dimmed);flex:none;font-size:10px;line-height:18px}.i54Wjq_cardFooter{gap:6px;margin-top:8px;display:flex}@media (prefers-reduced-motion:reduce){.i54Wjq_panel{animation:none}.i54Wjq_trackFill,.i54Wjq_card{transition:none}}.i54Wjq_miniBar{border:1px solid var(--dsw-alias-border-l3,#7f7f7f4d);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));max-width:min(46vw,340px);height:34px;color:var(--dsw-alias-label-primary);cursor:grab;-webkit-user-select:none;user-select:none;pointer-events:auto;border-radius:999px;align-items:center;gap:7px;padding:0 12px;font-size:12px;line-height:18px;transition:background .15s,border-color .15s;display:inline-flex;position:fixed;box-shadow:0 6px 20px #00000024,0 1px 4px #00000014}.i54Wjq_miniBar:active{cursor:grabbing}.i54Wjq_miniBar:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_miniIcon{color:var(--dsw-alias-label-secondary);flex:none}.i54Wjq_miniText{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.i54Wjq_miniChevron{color:var(--dsw-alias-label-tertiary);flex:none}.i54Wjq_taskList{flex:auto;min-height:0;max-height:min(480px,56vh)}.i54Wjq_card{flex-direction:column;flex:none;display:flex}.i54Wjq_boundaryFallback{border:1px solid var(--dsw-alias-border-l3,#7f7f7f4d);background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary);cursor:pointer;pointer-events:auto;border-radius:999px;padding:4px 10px;font-size:12px;line-height:18px;position:fixed;top:64px;right:16px}.i54Wjq_stepToggle{cursor:pointer;background:0 0;border:none;border-radius:4px;flex:none;align-items:center;margin-top:2px;padding:0;display:inline-flex}.i54Wjq_stepToggle:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1f)}.i54Wjq_stepToggle:disabled{cursor:default;opacity:.5}.i54Wjq_stepEditable{cursor:text;border-radius:3px}.i54Wjq_stepEditable:hover{outline:1px dashed var(--dsw-alias-border-l3,#7f7f7f66);outline-offset:1px}.i54Wjq_stepInput{box-sizing:border-box;width:auto;min-width:0;font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base,transparent);border:1px solid var(--dsw-alias-border-l3,#7f7f7f73);border-radius:5px;flex:auto;padding:0 5px;font-size:12px;line-height:20px}.i54Wjq_editorArea{box-sizing:border-box;min-width:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base,transparent);border:1px solid var(--dsw-alias-border-l3,#7f7f7f73);resize:none;vertical-align:middle;cursor:text;white-space:pre-wrap;word-break:break-word;border-radius:5px;flex:1;margin:0;padding:2px 5px;font-family:inherit;font-size:12px;line-height:20px;overflow:hidden}.i54Wjq_editorArea:focus{border-color:var(--dsw-alias-border-l3,#7f7f7f99);outline:none}.i54Wjq_stepDragging{opacity:.3;background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_cardTitleEditable{cursor:text;border-radius:3px}.i54Wjq_cardTitleEditable:hover{outline:1px dashed var(--dsw-alias-border-l3,#7f7f7f66);outline-offset:1px}.i54Wjq_panel[data-theme=glass],.i54Wjq_miniBar[data-theme=glass]{background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#fff) 90%, transparent);-webkit-backdrop-filter:blur(18px)saturate(1.2);border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#7f7f7f4d) 80%, transparent)}.i54Wjq_panel[data-theme=glass] .i54Wjq_card{background:color-mix(in srgb, var(--dsw-alias-bg-base,transparent) 84%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-border-l1,#7f7f7f29) 60%, transparent)}.i54Wjq_panel[data-theme=glass] .i54Wjq_cardBody{border-top-color:color-mix(in srgb, var(--dsw-alias-border-l1,#7f7f7f24) 60%, transparent)}@media (prefers-reduced-transparency:reduce){.i54Wjq_panel[data-theme=glass],.i54Wjq_miniBar[data-theme=glass]{background:var(--dsw-alias-bg-layer-2,#fff);-webkit-backdrop-filter:none;backdrop-filter:none}.i54Wjq_panel[data-theme=glass] .i54Wjq_card{background:var(--dsw-alias-bg-base,transparent)}}@supports not ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){.i54Wjq_panel[data-theme=glass],.i54Wjq_miniBar[data-theme=glass]{background:var(--dsw-alias-bg-layer-2,#fff)}}.i54Wjq_panel[data-theme=brutal]{box-shadow:none;border-width:1px;border-radius:6px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_card{border:1px solid var(--dsw-alias-border-l3,#7f7f7f6b);background:var(--dsw-alias-bg-base,transparent);box-shadow:none;border-radius:3px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_cardHead{padding:7px 10px 6px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_cardTitle{letter-spacing:.01em;font-weight:650}.i54Wjq_panel[data-theme=brutal] .i54Wjq_headerTitle{letter-spacing:.03em}.i54Wjq_panel[data-theme=brutal] .i54Wjq_boundBadge{border-radius:2px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_track{border-radius:0;height:3px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_trackFill{border-radius:0}.i54Wjq_panel[data-theme=brutal] .i54Wjq_cardBody{border-top:1px solid var(--dsw-alias-border-l2,#7f7f7f3d)}.i54Wjq_panel[data-theme=mono] .i54Wjq_headerTitle,.i54Wjq_panel[data-theme=mono] .i54Wjq_counts,.i54Wjq_panel[data-theme=mono] .i54Wjq_cardTitle,.i54Wjq_panel[data-theme=mono] .i54Wjq_progressText,.i54Wjq_panel[data-theme=mono] .i54Wjq_stepContent,.i54Wjq_panel[data-theme=mono] .i54Wjq_filePath{font-family:ui-monospace,SF Mono,Menlo,Consolas,Liberation Mono,monospace}.i54Wjq_panel[data-theme=mono] .i54Wjq_cardTitle{font-size:12px}.i54Wjq_panel[data-theme=mono] .i54Wjq_stepContent{font-size:11.5px}.i54Wjq_panel[data-theme=mono] .i54Wjq_card{border-radius:5px}.i54Wjq_panel[data-theme=mono] .i54Wjq_trackFill{border-radius:0}.i54Wjq_panel[data-theme=mono] .i54Wjq_stepPending{border-radius:1px}.i54Wjq_panel[data-theme=mono] .i54Wjq_updated{letter-spacing:.02em}.i54Wjq_headerIconBtn{color:inherit;cursor:pointer;background:0 0;border:none;border-radius:0;flex:none;justify-content:center;align-items:center;margin:0;padding:0;display:inline-flex}.i54Wjq_headerIcon{color:var(--dsw-alias-label-secondary);flex:none;display:block}.i54Wjq_headerLeft{min-width:0}.i54Wjq_headerTitle{text-overflow:ellipsis;flex:0 auto;min-width:0;overflow:hidden}.i54Wjq_headerRight{min-width:0}.i54Wjq_counts{text-overflow:ellipsis;flex:none;max-width:45%;margin-left:auto;overflow:hidden}.i54Wjq_dragGhost{pointer-events:none;z-index:9999;transition:left 50ms,top 50ms;position:fixed;transform:translate(-50%,-50%)}.i54Wjq_dragGhostCard{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));border:1px solid var(--dsw-alias-border-l3,#7f7f7f59);color:var(--dsw-alias-label-primary);white-space:nowrap;border-radius:8px;align-items:center;gap:8px;max-width:280px;padding:8px 12px;font-size:12px;line-height:20px;display:inline-flex;transform:scale(.9);box-shadow:0 8px 24px #0000002e,0 2px 8px #0000001a}.i54Wjq_dragGhostContent{text-overflow:ellipsis;word-break:break-word;flex:1;min-width:0;overflow:hidden}.i54Wjq_dragGhostClose{width:20px;height:20px;color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:.6;background:0 0;border:none;border-radius:4px;flex:none;justify-content:center;align-items:center;margin-left:8px;font-size:16px;line-height:1;transition:opacity .15s,background .15s,color .15s;display:inline-flex}.i54Wjq_dragGhostClose:hover{opacity:1;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1f)}.i54Wjq_dropTargetBefore{position:relative}.i54Wjq_dropTargetBefore:before{content:\"\";background:var(--dsw-alias-button-primary-fill,#3a6ef5);height:2px;box-shadow:0 0 4px var(--dsw-alias-button-primary-fill,#3a6ef5);border-radius:1px;animation:.8s ease-in-out infinite i54Wjq_dropPulse;position:absolute;top:-1px;left:0;right:0}.i54Wjq_dropTargetAfter{position:relative}.i54Wjq_dropTargetAfter:after{content:\"\";background:var(--dsw-alias-button-primary-fill,#3a6ef5);height:2px;box-shadow:0 0 4px var(--dsw-alias-button-primary-fill,#3a6ef5);border-radius:1px;animation:.8s ease-in-out infinite i54Wjq_dropPulse;position:absolute;bottom:-1px;left:0;right:0}@keyframes i54Wjq_dropPulse{0%,to{opacity:.6}50%{opacity:1}}.i54Wjq_memoryPane{flex-direction:column;gap:6px;max-height:480px;padding:8px 10px 10px;display:flex;overflow:auto}.i54Wjq_memToolbar{justify-content:space-between;align-items:center;gap:8px;display:flex}.i54Wjq_memCount{opacity:.75;font-size:12px;font-weight:600}.i54Wjq_memList{flex-direction:column;gap:6px;display:flex}.i54Wjq_memSentinel{flex:none;height:1px}.i54Wjq_memFooter{flex-direction:column;align-items:center;gap:4px;padding:6px 0 2px;font-size:12px;display:flex}.i54Wjq_memRow{border:1px solid var(--dsw-border-weak,#80808040);background:color-mix(in srgb, var(--dsw-bg-secondary,#f5f5f5) 45%, transparent);content-visibility:auto;contain-intrinsic-size:auto 76px;border-radius:6px;flex-direction:column;gap:4px;padding:6px 8px;display:flex}.i54Wjq_memRowArchived{opacity:.55}.i54Wjq_memRowMain{flex-direction:column;gap:2px;display:flex}.i54Wjq_memTitle{word-break:break-word;align-items:flex-start;gap:6px;font-size:13px;line-height:1.35;display:flex}.i54Wjq_kindBadge{background:var(--dsw-accent-soft,#5078ff26);color:var(--dsw-accent,#4d6bfe);border-radius:4px;flex:none;padding:0 5px;font-size:11px;line-height:1.5}.i54Wjq_memMeta{flex-wrap:wrap;align-items:center;gap:4px;display:flex}.i54Wjq_badge{background:color-mix(in srgb, var(--dsw-fg,#222) 8%, transparent);border-radius:4px;padding:0 5px;font-size:11px;line-height:1.5}.i54Wjq_badgeDraft{color:#b26a00;background:#ffb40029}.i54Wjq_badgeArchived{opacity:.8}.i54Wjq_memBody{opacity:.8;word-break:break-word;font-size:12px}.i54Wjq_memActs{flex-wrap:wrap;gap:4px;display:flex}.i54Wjq_memToolbarActs{align-items:center;gap:6px;display:flex}.i54Wjq_memNew{border:1px solid var(--dsw-border-weak,#80808040);border-radius:6px;flex-direction:column;gap:6px;padding:8px;display:flex}.i54Wjq_memNewRow{align-items:center;gap:8px;display:flex}.i54Wjq_memLabel{opacity:.8;align-items:center;gap:6px;font-size:12px;display:inline-flex}.i54Wjq_memNew select,.i54Wjq_memNew textarea{box-sizing:border-box;width:100%}";
+		const css$2 = ".i54Wjq_panel{pointer-events:auto;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));border:1px solid var(--dsw-alias-border-l2,#7f7f7f4d);border-radius:14px;flex-direction:column;width:380px;max-width:calc(100vw - 24px);max-height:min(70vh,640px);font-family:inherit;animation:.18s ease-out i54Wjq_panelIn;display:flex;position:fixed;overflow:hidden;box-shadow:0 12px 32px #00000029,0 2px 8px #00000014}@keyframes i54Wjq_panelIn{0%{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.i54Wjq_dragHandle{cursor:grab;z-index:1;justify-content:center;align-items:center;height:12px;display:flex;position:absolute;top:0;left:0;right:0}.i54Wjq_dragHandle:active{cursor:grabbing}.i54Wjq_handleGrip{background:var(--dsw-alias-separator-primary,#7f7f7f59);opacity:.8;border-radius:2px;width:32px;height:3px}.i54Wjq_header{border-bottom:1px solid var(--dsw-alias-border-l1,#7f7f7f2e);-webkit-user-select:none;user-select:none;justify-content:space-between;align-items:center;gap:8px;padding:10px 10px 8px 14px;display:flex}.i54Wjq_headerLeft{align-items:center;gap:6px;min-width:0;display:flex}.i54Wjq_headerIcon{color:var(--dsw-alias-label-secondary);flex:none}.i54Wjq_headerTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;margin:0;font-size:13px;font-weight:600;line-height:20px}.i54Wjq_headerRight{align-items:center;gap:2px;margin-left:auto;display:flex}.i54Wjq_hintsOff{opacity:.45}.i54Wjq_hintsOff:hover{opacity:.75}.i54Wjq_counts{color:var(--dsw-alias-label-tertiary);white-space:nowrap;margin-right:4px;font-size:11px;line-height:16px}.i54Wjq_boundBadge{color:var(--dsw-alias-label-primary-foreground,#fff);background:var(--dsw-alias-button-primary-fill,#3a6ef5);white-space:nowrap;border-radius:7px;flex:none;padding:0 6px;font-size:10px;line-height:14px}.i54Wjq_notice{color:var(--dsw-alias-state-warn-label,#b7791f);background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1a);word-break:break-all;border-radius:8px;margin:8px 12px 0;padding:6px 10px;font-size:12px;line-height:18px}.i54Wjq_taskList{scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2,transparent) transparent;flex-direction:column;gap:6px;padding:8px;display:flex;overflow-y:auto}.i54Wjq_emptyState{text-align:center;color:var(--dsw-alias-label-secondary);padding:36px 24px 30px}.i54Wjq_emptyTitle{color:var(--dsw-alias-label-primary);margin:0 0 6px;font-size:13px;font-weight:600}.i54Wjq_emptyDesc{color:var(--dsw-alias-label-tertiary);margin:0;font-size:12px;line-height:20px}.i54Wjq_syncHint{color:var(--dsw-alias-label-dimmed);justify-content:center;align-items:center;gap:6px;margin:10px 0 0;font-size:11px;display:flex}.i54Wjq_card{border:1px solid var(--dsw-alias-border-l1,#7f7f7f29);background:var(--dsw-alias-bg-base,transparent);border-radius:10px;transition:border-color .15s;overflow:hidden}.i54Wjq_cardBound{border-color:var(--dsw-alias-border-l3,#7f7f7f59);box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3,transparent)}.i54Wjq_cardHead{cursor:pointer;text-align:left;background:0 0;border:none;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:8px 10px 7px;display:flex}.i54Wjq_cardHead:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_cardTitleRow{align-items:center;gap:6px;min-width:0;display:flex}.i54Wjq_cardTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:500;line-height:20px;overflow:hidden}.i54Wjq_cardMeta{color:var(--dsw-alias-label-tertiary);flex:none;align-items:center;gap:8px;display:flex}.i54Wjq_progressText{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px}.i54Wjq_updated{color:var(--dsw-alias-label-dimmed);font-size:10px;line-height:14px}.i54Wjq_chevron{color:var(--dsw-alias-label-tertiary);display:inline-flex}.i54Wjq_track{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1f);border-radius:1px;height:2px;margin:0 10px 6px;overflow:hidden}.i54Wjq_trackFill{background:var(--dsw-alias-label-primary-bluish,var(--dsw-alias-button-primary-fill,#3a6ef5));border-radius:1px;height:100%;transition:width .2s}.i54Wjq_cardBody{border-top:1px solid var(--dsw-alias-border-l1,#7f7f7f24);overscroll-behavior:contain;max-height:300px;padding:8px 10px 10px;overflow-y:auto}.i54Wjq_section{margin-bottom:8px}.i54Wjq_section:last-child{margin-bottom:0}.i54Wjq_sectionLabel{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;margin-bottom:4px;font-size:11px;line-height:16px;display:flex}.i54Wjq_sectionCount{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1a);color:var(--dsw-alias-label-tertiary);border-radius:6px;padding:0 5px;font-size:10px;line-height:14px}.i54Wjq_teamPage{flex-direction:column;flex:auto;min-height:0;display:flex}.i54Wjq_teamActions{flex-wrap:wrap;gap:6px;display:flex}.i54Wjq_teamDetailDialog.i54Wjq_teamDetailDialog{width:min(500px,100%)}.i54Wjq_teamDetail{overscroll-behavior:contain;flex-direction:column;max-height:min(58vh,500px);padding-right:2px;display:flex;overflow-y:auto}.i54Wjq_teamDetailTitle{color:var(--dsw-alias-label-primary);word-break:break-word;margin:0;font-size:18px;font-weight:600;line-height:26px}.i54Wjq_teamFacts{border:1px solid var(--dsw-alias-border-l1,#7f7f7f2e);background:var(--dsw-alias-bg-layer-3,#7f7f7f0f);border-radius:10px;grid-template-columns:max-content minmax(0,1fr);align-items:start;gap:8px 14px;margin-top:12px;padding:10px 12px;display:grid}.i54Wjq_teamFactLabel{color:var(--dsw-alias-label-secondary);white-space:nowrap;font-size:12px;line-height:20px}.i54Wjq_teamFactValue{min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word;flex-wrap:wrap;align-items:center;gap:4px;font-size:13px;line-height:20px;display:flex}.i54Wjq_teamStatusPill{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1a);border-radius:999px;align-items:center;gap:5px;padding:1px 8px 1px 7px;font-size:12px;font-weight:500;line-height:18px;display:inline-flex}.i54Wjq_teamStatusPill[data-status=in_progress]{color:var(--dsw-alias-state-business-primary,var(--dsw-alias-button-primary-fill,#3a6ef5));background:color-mix(in srgb, var(--dsw-alias-state-business-primary,var(--dsw-alias-button-primary-fill,#3a6ef5)) 12%, transparent)}.i54Wjq_teamStatusPill[data-status=completed]{color:var(--dsw-alias-state-success-primary,var(--dsw-alias-state-success-label,#2f855a));background:color-mix(in srgb, var(--dsw-alias-state-success-primary,var(--dsw-alias-state-success-label,#2f855a)) 12%, transparent)}.i54Wjq_teamStatusPill[data-blocked=true]{color:var(--dsw-alias-state-warn-primary,var(--dsw-alias-state-warn-label,#b7791f));background:color-mix(in srgb, var(--dsw-alias-state-warn-primary,var(--dsw-alias-state-warn-label,#b7791f)) 12%, transparent)}.i54Wjq_teamStatusPill .i54Wjq_teamDot{width:6px;height:6px}.i54Wjq_teamDetailSection{border-top:1px solid var(--dsw-alias-border-l1,#7f7f7f2e);margin-top:14px;padding-top:12px}.i54Wjq_teamSectionLabel{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;margin-bottom:6px;font-size:12px;font-weight:600;line-height:18px;display:flex}.i54Wjq_teamDot{background:var(--dsw-alias-label-dimmed,#999);border-radius:50%;flex:none;width:8px;height:8px}.i54Wjq_teamDot[data-status=in_progress]{background:var(--dsw-alias-button-primary-fill,#3a6ef5)}.i54Wjq_teamDot[data-status=completed]{background:var(--dsw-alias-state-success-label,#2f855a)}.i54Wjq_teamDot[data-blocked=true]{background:var(--dsw-alias-state-warn-label,#b7791f)}.i54Wjq_teamDescription{-webkit-line-clamp:4;max-height:88px;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word;-webkit-box-orient:vertical;margin:0;font-size:14px;line-height:22px;display:-webkit-box;overflow:hidden}.i54Wjq_teamDescription.i54Wjq_teamDescriptionExpanded{-webkit-line-clamp:unset;max-height:none;display:block;overflow:visible}.i54Wjq_teamDescriptionToggle{color:var(--dsw-alias-link,var(--dsw-alias-state-business-primary,var(--dsw-alias-button-primary-fill,#3a6ef5)));font:inherit;cursor:pointer;background:0 0;border:0;margin-top:6px;padding:0;font-size:12px;line-height:18px}.i54Wjq_teamDescriptionToggle:hover{text-decoration:underline}.i54Wjq_teamDescriptionToggle:focus-visible{outline:1px solid var(--dsw-alias-link,var(--dsw-alias-state-business-primary,#3a6ef5));outline-offset:2px;border-radius:3px}.i54Wjq_teamTokens{flex-wrap:wrap;gap:4px;display:inline-flex}.i54Wjq_teamToken{border:.5px solid var(--dsw-alias-border-l2,#7f7f7f3d);background:var(--dsw-alias-bg-layer-2,#7f7f7f0f);max-width:100%;color:var(--dsw-alias-label-primary);font-family:var(--ds-font-family-code,ui-monospace, \"SF Mono\", Menlo, Consolas, monospace);overflow-wrap:anywhere;border-radius:5px;align-items:center;padding:1px 7px;font-size:11px;line-height:18px;display:inline-flex}.i54Wjq_teamMemory{flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;display:flex}.i54Wjq_teamMemoryItem{color:var(--dsw-alias-label-primary);align-items:flex-start;gap:6px;font-size:13px;line-height:20px;display:flex}.i54Wjq_teamMemoryTitle{word-break:break-word;min-width:0}.i54Wjq_teamMemoryMore{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:17px}.i54Wjq_stepsList{flex-direction:column;gap:1px;margin:0;padding:0;list-style:none;display:flex}.i54Wjq_stepRow{align-items:flex-start;gap:7px;padding:3px 2px;display:flex}.i54Wjq_stepRow>svg{flex:none;margin-top:2px}.i54Wjq_stepDone{color:var(--dsw-alias-label-dimmed)}.i54Wjq_stepRun{color:var(--dsw-alias-label-primary-bluish,#3a6ef5)}.i54Wjq_stepPending{background:var(--dsw-alias-border-l3,#7f7f7f80);border-radius:50%;flex:none;width:8px;height:8px;margin:5px 3px}.i54Wjq_stepContent{color:var(--dsw-alias-label-secondary);word-break:break-word;white-space:pre-wrap;font-size:12px;line-height:20px}.i54Wjq_stepContentDone{color:var(--dsw-alias-label-dimmed);text-decoration:line-through}.i54Wjq_stepContentRun{color:var(--dsw-alias-label-primary)}.i54Wjq_muted{color:var(--dsw-alias-label-dimmed);font-size:11px;line-height:18px}.i54Wjq_filesList{flex-direction:column;margin:0;padding:0;list-style:none;display:flex}.i54Wjq_fileRow{cursor:pointer;text-align:left;background:0 0;border:none;border-radius:6px;align-items:center;gap:6px;width:100%;padding:3px 4px;display:flex}.i54Wjq_fileRow:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_fileDot{background:var(--dsw-alias-border-l3,#7f7f7f80);border-radius:50%;flex:none;width:5px;height:5px}.i54Wjq_filePath{color:var(--dsw-alias-label-secondary);white-space:nowrap;text-overflow:ellipsis;text-align:left;direction:rtl;font-family:ui-monospace,SF Mono,Menlo,Consolas,monospace;font-size:11px;line-height:18px;overflow:hidden}.i54Wjq_fileLine{color:var(--dsw-alias-label-dimmed);flex:none;font-size:10px;line-height:18px}.i54Wjq_cardFooter{gap:6px;margin-top:8px;display:flex}@media (prefers-reduced-motion:reduce){.i54Wjq_panel{animation:none}.i54Wjq_trackFill,.i54Wjq_card{transition:none}}.i54Wjq_miniBar{border:1px solid var(--dsw-alias-border-l3,#7f7f7f4d);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));max-width:min(46vw,340px);height:34px;color:var(--dsw-alias-label-primary);cursor:grab;-webkit-user-select:none;user-select:none;pointer-events:auto;border-radius:999px;align-items:center;gap:7px;padding:0 12px;font-size:12px;line-height:18px;transition:background .15s,border-color .15s;display:inline-flex;position:fixed;box-shadow:0 6px 20px #00000024,0 1px 4px #00000014}.i54Wjq_miniBar:active{cursor:grabbing}.i54Wjq_miniBar:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_miniIcon{color:var(--dsw-alias-label-secondary);flex:none}.i54Wjq_miniText{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.i54Wjq_miniChevron{color:var(--dsw-alias-label-tertiary);flex:none}.i54Wjq_taskList{flex:auto;min-height:0;max-height:min(480px,56vh)}.i54Wjq_card{flex-direction:column;flex:none;display:flex}.i54Wjq_boundaryFallback{border:1px solid var(--dsw-alias-border-l3,#7f7f7f4d);background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary);cursor:pointer;pointer-events:auto;border-radius:999px;padding:4px 10px;font-size:12px;line-height:18px;position:fixed;top:64px;right:16px}.i54Wjq_stepToggle{cursor:pointer;background:0 0;border:none;border-radius:4px;flex:none;align-items:center;margin-top:2px;padding:0;display:inline-flex}.i54Wjq_stepToggle:hover{background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1f)}.i54Wjq_stepToggle:disabled{cursor:default;opacity:.5}.i54Wjq_stepEditable{cursor:text;border-radius:3px}.i54Wjq_stepEditable:hover{outline:1px dashed var(--dsw-alias-border-l3,#7f7f7f66);outline-offset:1px}.i54Wjq_stepInput{box-sizing:border-box;width:auto;min-width:0;font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base,transparent);border:1px solid var(--dsw-alias-border-l3,#7f7f7f73);border-radius:5px;flex:auto;padding:0 5px;font-size:12px;line-height:20px}.i54Wjq_editorArea{box-sizing:border-box;min-width:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base,transparent);border:1px solid var(--dsw-alias-border-l3,#7f7f7f73);resize:none;vertical-align:middle;cursor:text;white-space:pre-wrap;word-break:break-word;border-radius:5px;flex:1;margin:0;padding:2px 5px;font-family:inherit;font-size:12px;line-height:20px;overflow:hidden}.i54Wjq_editorArea:focus{border-color:var(--dsw-alias-border-l3,#7f7f7f99);outline:none}.i54Wjq_stepDragging{opacity:.3;background:var(--dsw-alias-interactive-bg-hover,#7f7f7f14)}.i54Wjq_cardTitleEditable{cursor:text;border-radius:3px}.i54Wjq_cardTitleEditable:hover{outline:1px dashed var(--dsw-alias-border-l3,#7f7f7f66);outline-offset:1px}.i54Wjq_panel[data-theme=glass],.i54Wjq_miniBar[data-theme=glass]{background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#fff) 90%, transparent);-webkit-backdrop-filter:blur(18px)saturate(1.2);border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#7f7f7f4d) 80%, transparent)}.i54Wjq_panel[data-theme=glass] .i54Wjq_card{background:color-mix(in srgb, var(--dsw-alias-bg-base,transparent) 84%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-border-l1,#7f7f7f29) 60%, transparent)}.i54Wjq_panel[data-theme=glass] .i54Wjq_cardBody{border-top-color:color-mix(in srgb, var(--dsw-alias-border-l1,#7f7f7f24) 60%, transparent)}@media (prefers-reduced-transparency:reduce){.i54Wjq_panel[data-theme=glass],.i54Wjq_miniBar[data-theme=glass]{background:var(--dsw-alias-bg-layer-2,#fff);-webkit-backdrop-filter:none;backdrop-filter:none}.i54Wjq_panel[data-theme=glass] .i54Wjq_card{background:var(--dsw-alias-bg-base,transparent)}}@supports not ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){.i54Wjq_panel[data-theme=glass],.i54Wjq_miniBar[data-theme=glass]{background:var(--dsw-alias-bg-layer-2,#fff)}}.i54Wjq_panel[data-theme=brutal]{box-shadow:none;border-width:1px;border-radius:6px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_card{border:1px solid var(--dsw-alias-border-l3,#7f7f7f6b);background:var(--dsw-alias-bg-base,transparent);box-shadow:none;border-radius:3px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_cardHead{padding:7px 10px 6px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_cardTitle{letter-spacing:.01em;font-weight:650}.i54Wjq_panel[data-theme=brutal] .i54Wjq_headerTitle{letter-spacing:.03em}.i54Wjq_panel[data-theme=brutal] .i54Wjq_boundBadge{border-radius:2px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_track{border-radius:0;height:3px}.i54Wjq_panel[data-theme=brutal] .i54Wjq_trackFill{border-radius:0}.i54Wjq_panel[data-theme=brutal] .i54Wjq_cardBody{border-top:1px solid var(--dsw-alias-border-l2,#7f7f7f3d)}.i54Wjq_panel[data-theme=mono] .i54Wjq_headerTitle,.i54Wjq_panel[data-theme=mono] .i54Wjq_counts,.i54Wjq_panel[data-theme=mono] .i54Wjq_cardTitle,.i54Wjq_panel[data-theme=mono] .i54Wjq_progressText,.i54Wjq_panel[data-theme=mono] .i54Wjq_stepContent,.i54Wjq_panel[data-theme=mono] .i54Wjq_filePath{font-family:ui-monospace,SF Mono,Menlo,Consolas,Liberation Mono,monospace}.i54Wjq_panel[data-theme=mono] .i54Wjq_cardTitle{font-size:12px}.i54Wjq_panel[data-theme=mono] .i54Wjq_stepContent{font-size:11.5px}.i54Wjq_panel[data-theme=mono] .i54Wjq_card{border-radius:5px}.i54Wjq_panel[data-theme=mono] .i54Wjq_trackFill{border-radius:0}.i54Wjq_panel[data-theme=mono] .i54Wjq_stepPending{border-radius:1px}.i54Wjq_panel[data-theme=mono] .i54Wjq_updated{letter-spacing:.02em}.i54Wjq_headerIconBtn{color:inherit;cursor:pointer;background:0 0;border:none;border-radius:0;flex:none;justify-content:center;align-items:center;margin:0;padding:0;display:inline-flex}.i54Wjq_headerIcon{color:var(--dsw-alias-label-secondary);flex:none;display:block}.i54Wjq_headerLeft{min-width:0}.i54Wjq_headerTitle{text-overflow:ellipsis;flex:0 auto;min-width:0;overflow:hidden}.i54Wjq_headerRight{min-width:0}.i54Wjq_counts{text-overflow:ellipsis;flex:none;max-width:45%;margin-left:auto;overflow:hidden}.i54Wjq_dragGhost{pointer-events:none;z-index:9999;transition:left 50ms,top 50ms;position:fixed;transform:translate(-50%,-50%)}.i54Wjq_dragGhostCard{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fff));border:1px solid var(--dsw-alias-border-l3,#7f7f7f59);color:var(--dsw-alias-label-primary);white-space:nowrap;border-radius:8px;align-items:center;gap:8px;max-width:280px;padding:8px 12px;font-size:12px;line-height:20px;display:inline-flex;transform:scale(.9);box-shadow:0 8px 24px #0000002e,0 2px 8px #0000001a}.i54Wjq_dragGhostContent{text-overflow:ellipsis;word-break:break-word;flex:1;min-width:0;overflow:hidden}.i54Wjq_dragGhostClose{width:20px;height:20px;color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:.6;background:0 0;border:none;border-radius:4px;flex:none;justify-content:center;align-items:center;margin-left:8px;font-size:16px;line-height:1;transition:opacity .15s,background .15s,color .15s;display:inline-flex}.i54Wjq_dragGhostClose:hover{opacity:1;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-hover,#7f7f7f1f)}.i54Wjq_dropTargetBefore{position:relative}.i54Wjq_dropTargetBefore:before{content:\"\";background:var(--dsw-alias-button-primary-fill,#3a6ef5);height:2px;box-shadow:0 0 4px var(--dsw-alias-button-primary-fill,#3a6ef5);border-radius:1px;animation:.8s ease-in-out infinite i54Wjq_dropPulse;position:absolute;top:-1px;left:0;right:0}.i54Wjq_dropTargetAfter{position:relative}.i54Wjq_dropTargetAfter:after{content:\"\";background:var(--dsw-alias-button-primary-fill,#3a6ef5);height:2px;box-shadow:0 0 4px var(--dsw-alias-button-primary-fill,#3a6ef5);border-radius:1px;animation:.8s ease-in-out infinite i54Wjq_dropPulse;position:absolute;bottom:-1px;left:0;right:0}@keyframes i54Wjq_dropPulse{0%,to{opacity:.6}50%{opacity:1}}.i54Wjq_memoryPane{flex-direction:column;gap:6px;max-height:480px;padding:8px 10px 10px;display:flex;overflow:auto}.i54Wjq_memToolbar{justify-content:space-between;align-items:center;gap:8px;display:flex}.i54Wjq_memCount{opacity:.75;font-size:12px;font-weight:600}.i54Wjq_memList{flex-direction:column;gap:6px;display:flex}.i54Wjq_memSentinel{flex:none;height:1px}.i54Wjq_memFooter{flex-direction:column;align-items:center;gap:4px;padding:6px 0 2px;font-size:12px;display:flex}.i54Wjq_memRow{border:1px solid var(--dsw-border-weak,#80808040);background:color-mix(in srgb, var(--dsw-bg-secondary,#f5f5f5) 45%, transparent);content-visibility:auto;contain-intrinsic-size:auto 76px;border-radius:6px;flex-direction:column;gap:4px;padding:6px 8px;display:flex}.i54Wjq_memRowArchived{opacity:.55}.i54Wjq_memRowMain{flex-direction:column;gap:2px;display:flex}.i54Wjq_memTitle{word-break:break-word;align-items:flex-start;gap:6px;font-size:13px;line-height:1.35;display:flex}.i54Wjq_kindBadge{background:var(--dsw-accent-soft,#5078ff26);color:var(--dsw-accent,#4d6bfe);border-radius:4px;flex:none;padding:0 5px;font-size:11px;line-height:1.5}.i54Wjq_memMeta{flex-wrap:wrap;align-items:center;gap:4px;display:flex}.i54Wjq_badge{background:color-mix(in srgb, var(--dsw-fg,#222) 8%, transparent);border-radius:4px;padding:0 5px;font-size:11px;line-height:1.5}.i54Wjq_badgeDraft{color:#b26a00;background:#ffb40029}.i54Wjq_badgeArchived{opacity:.8}.i54Wjq_memBody{opacity:.8;word-break:break-word;font-size:12px}.i54Wjq_memActs{flex-wrap:wrap;gap:4px;display:flex}.i54Wjq_memToolbarActs{align-items:center;gap:6px;display:flex}.i54Wjq_memNew{border:1px solid var(--dsw-border-weak,#80808040);border-radius:6px;flex-direction:column;gap:6px;padding:8px;display:flex}.i54Wjq_memNewRow{align-items:center;gap:8px;display:flex}.i54Wjq_memLabel{opacity:.8;align-items:center;gap:6px;font-size:12px;display:inline-flex}.i54Wjq_memNew select,.i54Wjq_memNew textarea{box-sizing:border-box;width:100%}";
 		const tagId$2 = "@yolk_vat-y/dsh-project-memory/TaskPanel.module.css";
 		if (typeof document !== "undefined") {
 			const selector = "style[data-plugin-css=" + JSON.stringify(tagId$2) + "]";
@@ -1245,15 +1259,25 @@ window.__ModuleLoader__.load({
 			"stepsList": "i54Wjq_stepsList",
 			"syncHint": "i54Wjq_syncHint",
 			"taskList": "i54Wjq_taskList",
+			"teamActions": "i54Wjq_teamActions",
 			"teamDescription": "i54Wjq_teamDescription",
+			"teamDescriptionExpanded": "i54Wjq_teamDescriptionExpanded",
+			"teamDescriptionToggle": "i54Wjq_teamDescriptionToggle",
+			"teamDetail": "i54Wjq_teamDetail",
+			"teamDetailDialog": "i54Wjq_teamDetailDialog",
+			"teamDetailSection": "i54Wjq_teamDetailSection",
+			"teamDetailTitle": "i54Wjq_teamDetailTitle",
 			"teamDot": "i54Wjq_teamDot",
+			"teamFactLabel": "i54Wjq_teamFactLabel",
+			"teamFactValue": "i54Wjq_teamFactValue",
+			"teamFacts": "i54Wjq_teamFacts",
 			"teamMemory": "i54Wjq_teamMemory",
-			"teamMemoryEmpty": "i54Wjq_teamMemoryEmpty",
 			"teamMemoryItem": "i54Wjq_teamMemoryItem",
 			"teamMemoryMore": "i54Wjq_teamMemoryMore",
 			"teamMemoryTitle": "i54Wjq_teamMemoryTitle",
-			"teamMetaLine": "i54Wjq_teamMetaLine",
 			"teamPage": "i54Wjq_teamPage",
+			"teamSectionLabel": "i54Wjq_teamSectionLabel",
+			"teamStatusPill": "i54Wjq_teamStatusPill",
 			"teamToken": "i54Wjq_teamToken",
 			"teamTokens": "i54Wjq_teamTokens",
 			"track": "i54Wjq_track",
@@ -2539,24 +2563,174 @@ window.__ModuleLoader__.load({
 		}
 		// src/client/TeamView.tsx
 		/**
-		* 只读团队页：一个团队一张页，展开后是宿主共享任务板的任务行。
+		* 团队页：一个团队一张页，列出宿主共享任务板的任务。
 		*
-		* 这一页不提供任何写操作：任务状态、owner、依赖都在 DSH 的共享任务板上维护；
-		* 插件这里只把宿主任务与本地任务记忆拼在一起，方便“看现在团队在干什么、哪条任务有记忆”。
+		* 页面只做三件事：切换（把任务信息交给模型，让模型自己重建待办）、查看原生详情、
+		* 归档（从宿主任务板删除并归档本地记忆锚点）。展开行只放操作按钮，不重复官方原生
+		* 任务板已经展示的信息。
 		*/
 		function statusLabel(task, t) {
 			return t(`team.status.${task.status}`);
 		}
-		function ownerLabel(task, t) {
-			if (task.ownerName) return task.ownerName;
-			if (task.lastOwnerName) return `${t("team.lastOwner")}: ${task.lastOwnerName}`;
-			return t("team.unowned");
+		/** 长描述默认折 4 行；只有真的被截断时才给展开/收起按钮。 */
+		function TaskDescription({ text, t }) {
+			const [expanded, setExpanded] = (0, react.useState)(false);
+			const [clamped, setClamped] = (0, react.useState)(false);
+			const ref = (0, react.useRef)(null);
+			(0, react.useLayoutEffect)(() => {
+				const el = ref.current;
+				if (!el) return;
+				if (expanded) return;
+				const measure = () => {
+					const className = el.className;
+					el.className = `${TaskPanel_module_css_default.teamDescription} ${TaskPanel_module_css_default.teamDescriptionExpanded}`;
+					const fullHeight = el.scrollHeight;
+					el.className = className;
+					setClamped(fullHeight > 89);
+				};
+				measure();
+				if (typeof window === "undefined") return;
+				window.addEventListener("resize", measure);
+				return () => window.removeEventListener("resize", measure);
+			}, [text, expanded]);
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+				ref,
+				className: `${TaskPanel_module_css_default.teamDescription}${expanded ? ` ${TaskPanel_module_css_default.teamDescriptionExpanded}` : ""}`,
+				children: text
+			}), clamped && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+				type: "button",
+				className: TaskPanel_module_css_default.teamDescriptionToggle,
+				"aria-expanded": expanded,
+				onClick: () => setExpanded((value) => !value),
+				children: expanded ? t("team.collapse") : t("team.expand")
+			})] });
 		}
-		function TeamViewPage({ team, t }) {
+		function TaskDetail({ task, t }) {
+			const blocked = task.status === "pending" && !task.ready;
+			const owner = task.ownerName || task.lastOwnerName || "";
+			const ownerKey = task.ownerName ? "team.owner" : task.lastOwnerName ? "team.lastOwner" : "team.owner";
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: TaskPanel_module_css_default.teamDetail,
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", {
+						className: TaskPanel_module_css_default.teamDetailTitle,
+						children: task.subject || task.id
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: TaskPanel_module_css_default.teamFacts,
+						children: [
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactLabel,
+								children: t("team.status")
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactValue,
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+									className: TaskPanel_module_css_default.teamStatusPill,
+									"data-status": task.status,
+									"data-blocked": blocked ? "true" : void 0,
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+										className: TaskPanel_module_css_default.teamDot,
+										"data-status": task.status,
+										"data-blocked": blocked ? "true" : void 0,
+										"aria-hidden": "true"
+									}), statusLabel(task, t)]
+								})
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactLabel,
+								children: t(ownerKey)
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactValue,
+								children: owner || t("team.unowned")
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactLabel,
+								children: t("team.taskId")
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactValue,
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: TaskPanel_module_css_default.teamToken,
+									children: task.id
+								})
+							}),
+							task.blockedBy.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactLabel,
+								children: t("team.blockedBy")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactValue,
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: TaskPanel_module_css_default.teamTokens,
+									children: task.blockedBy.map((id) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+										className: TaskPanel_module_css_default.teamToken,
+										children: id
+									}, id))
+								})
+							})] }),
+							task.writeScopes.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactLabel,
+								children: t("team.writeScopes")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.teamFactValue,
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: TaskPanel_module_css_default.teamTokens,
+									children: task.writeScopes.map((scope) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+										className: TaskPanel_module_css_default.teamToken,
+										children: scope
+									}, scope))
+								})
+							})] })
+						]
+					}),
+					task.description && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: TaskPanel_module_css_default.teamDetailSection,
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+							className: TaskPanel_module_css_default.teamSectionLabel,
+							children: t("team.description")
+						}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TaskDescription, {
+							text: task.description,
+							t
+						})]
+					}),
+					task.insights.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: TaskPanel_module_css_default.teamDetailSection,
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: TaskPanel_module_css_default.teamSectionLabel,
+							children: [t("team.memory"), task.memoryCount > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: TaskPanel_module_css_default.sectionCount,
+								children: task.memoryCount
+							})]
+						}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("ul", {
+							className: TaskPanel_module_css_default.teamMemory,
+							children: [task.insights.map((insight) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("li", {
+								className: TaskPanel_module_css_default.teamMemoryItem,
+								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: TaskPanel_module_css_default.kindBadge,
+									children: insightKindLabel(insight.kind, t)
+								}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: TaskPanel_module_css_default.teamMemoryTitle,
+									children: insight.title || insight.id
+								})]
+							}, insight.id)), task.memoryTruncated && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
+								className: TaskPanel_module_css_default.teamMemoryMore,
+								children: t("team.memoryCount", { count: task.memoryCount })
+							})]
+						})]
+					})
+				]
+			});
+		}
+		function TeamViewPage({ team, t, syncing, onSwitch, onArchive }) {
 			const [expandedId, setExpandedId] = (0, react.useState)(null);
+			const [detailId, setDetailId] = (0, react.useState)(null);
 			(0, react.useEffect)(() => {
 				if (!expandedId || !team?.tasks.some((task) => task.id === expandedId)) setExpandedId(null);
 			}, [team, expandedId]);
+			(0, react.useEffect)(() => {
+				if (!detailId || !team?.tasks.some((task) => task.id === detailId)) setDetailId(null);
+			}, [team, detailId]);
 			if (!team || !team.available) return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: TaskPanel_module_css_default.emptyState,
 				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
@@ -2567,6 +2741,7 @@ window.__ModuleLoader__.load({
 					children: t("team.empty-desc")
 				})]
 			});
+			const detailTask = detailId ? team.tasks.find((task) => task.id === detailId) ?? null : null;
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: TaskPanel_module_css_default.teamPage,
 				children: [
@@ -2609,105 +2784,55 @@ window.__ModuleLoader__.load({
 												children: task.subject || task.id
 											})
 										]
-									}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+									}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 										className: TaskPanel_module_css_default.cardMeta,
+										children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+											className: TaskPanel_module_css_default.chevron,
+											"aria-hidden": "true",
+											children: expanded ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconChevronUpOutline14, {}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconChevronDownOutline14, {})
+										})
+									})]
+								}), expanded && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									className: TaskPanel_module_css_default.cardBody,
+									children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+										className: TaskPanel_module_css_default.teamActions,
 										children: [
-											task.memoryCount > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-												className: TaskPanel_module_css_default.progressText,
-												children: t("team.memoryCount", { count: task.memoryCount })
+											/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
+												variant: "outline",
+												size: "sm",
+												disabled: task.current || syncing,
+												onClick: () => void onSwitch(task.id),
+												children: t("task.switch")
 											}),
-											task.lastActiveAt && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-												className: TaskPanel_module_css_default.updated,
-												children: timeAgo(task.lastActiveAt, "")
+											/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
+												variant: "outline",
+												size: "sm",
+												onClick: () => setDetailId(task.id),
+												children: t("team.details")
 											}),
-											/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-												className: TaskPanel_module_css_default.chevron,
-												"aria-hidden": "true",
-												children: expanded ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconChevronUpOutline14, {}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconChevronDownOutline14, {})
+											/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
+												variant: "outline",
+												size: "sm",
+												disabled: syncing,
+												onClick: () => void onArchive(task.id),
+												children: t("task.archive")
 											})
 										]
-									})]
-								}), expanded && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-									className: TaskPanel_module_css_default.cardBody,
-									children: [
-										task.description && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-											className: TaskPanel_module_css_default.section,
-											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.sectionLabel,
-												children: t("team.description")
-											}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-												className: TaskPanel_module_css_default.teamDescription,
-												children: task.description
-											})]
-										}),
-										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-											className: TaskPanel_module_css_default.teamMetaLine,
-											children: [
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: statusLabel(task, t) }),
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: "·" }),
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: ownerLabel(task, t) }),
-												task.lastActiveAt && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", { children: [
-													t("team.lastActive"),
-													": ",
-													timeAgo(task.lastActiveAt, "")
-												] })] })
-											]
-										}),
-										task.blockedBy.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-											className: TaskPanel_module_css_default.section,
-											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.sectionLabel,
-												children: t("team.blockedBy")
-											}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.teamTokens,
-												children: task.blockedBy.map((id) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-													className: TaskPanel_module_css_default.teamToken,
-													children: id
-												}, id))
-											})]
-										}),
-										task.writeScopes.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-											className: TaskPanel_module_css_default.section,
-											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.sectionLabel,
-												children: t("team.writeScopes")
-											}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.teamTokens,
-												children: task.writeScopes.map((scope) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-													className: TaskPanel_module_css_default.teamToken,
-													children: scope
-												}, scope))
-											})]
-										}),
-										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-											className: TaskPanel_module_css_default.section,
-											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.sectionLabel,
-												children: t("team.memory")
-											}), task.insights.length ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("ul", {
-												className: TaskPanel_module_css_default.teamMemory,
-												children: [task.insights.map((insight) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("li", {
-													className: TaskPanel_module_css_default.teamMemoryItem,
-													children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-														className: TaskPanel_module_css_default.kindBadge,
-														children: insightKindLabel(insight.kind, t)
-													}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-														className: TaskPanel_module_css_default.teamMemoryTitle,
-														children: insight.title || insight.id
-													})]
-												}, insight.id)), task.memoryTruncated && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
-													className: TaskPanel_module_css_default.teamMemoryMore,
-													children: t("team.memoryCount", { count: task.memoryCount })
-												})]
-											}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: TaskPanel_module_css_default.teamMemoryEmpty,
-												children: t("team.noMemory")
-											})]
-										})
-									]
+									})
 								})]
 							}, task.id);
 						})
+					}),
+					detailTask && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Modal, {
+						open: true,
+						onClose: () => setDetailId(null),
+						title: t("team.detailsTitle"),
+						closeLabel: t("team.closeDetails"),
+						className: TaskPanel_module_css_default.teamDetailDialog,
+						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TaskDetail, {
+							task: detailTask,
+							t
+						}, detailTask.id)
 					})
 				]
 			});
@@ -3214,7 +3339,10 @@ window.__ModuleLoader__.load({
 					}),
 					view === "team" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TeamViewPage, {
 						team: data.team,
-						t
+						t,
+						syncing,
+						onSwitch: (taskId) => handleAction("switch", taskId),
+						onArchive: (taskId) => handleAction("archive", taskId)
 					}) : view !== "task" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(MemoryView, {
 						ctx,
 						sessionId,
