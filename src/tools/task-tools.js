@@ -254,7 +254,7 @@ export function archiveTaskTool(config, host) {
       store.markTasksDirty()
       store.save()
       // 反思钩子：归档即收割最终教训（默认关）
-      // 目标用解析后的本地任务 id：传原始宿主 id（task-<n>）时反思会找不到任务而空转。
+      // 反思目标用解析后的本地任务 id（原始 task-<n> 只是别名）。
       fireReflect(config, host, root, task.id, 'archive', resolveRoute(exec, config))
       return truncate(JSON.stringify({
         success: true,

@@ -1,19 +1,13 @@
 /**
  * 宿主团队任务（`task-<n>`）→ 本地记忆任务键的唯一映射。
  *
- * 为什么需要这一层：任务级记忆（`save_lesson` 的 `scope: 'task'`）挂在 `tasks.json` 某条任务
- * 记录的 `insights[]` 上，只有**会话绑定到该任务、或本次调用显式传 `task_id`** 时才看得见它；
- * 而绑定原本只认本地 `tsk_…` 任务。团队模式下 lead 与队友是两个会话，它们唯一的公共任务身份
- * 是宿主的团队任务板（`TeamTaskId` 形如 `task-<n>`）。不做映射，lead 写在任务上的经验队友就
- * 看不到，只能 promote 到 project —— 一个任务的经验被抬成全项目知识，作用域丢失。
+ * 任务级记忆挂在 `tasks.json` 的 `insights[]` 上；团队任务没有本地任务 id，用
+ * `team:<团队树根 id>:task-<n>` 作为共享锚点键，lead 与队友绑定同一宿主任务即可共享任务级记忆。
  *
- * 软依赖：`ctx.get('agentTeams')` 缺失（没装团队插件 / 老宿主）、调用者不是团队会话、对端任务
- * 不存在或属于别的团队时，这里只返回 `unavailable` / `not-found`，`select_task` 维持原行为。
- * 记录是**记忆挂载点**：镜像宿主的 status / owner / writeScopes（只做展示与提示），
- * 但不吸收某个成员的步骤/自维护时刻（那是单个 agent 的清单，见 taskbridge 的 todo/write 分支）；
- * 冲突告警由宿主的视图现算，不落盘（快照里没有它，存下来只会过期）。
- * 它也不进 taskbridge 的自动建档路径（子代理仍不建档；绑定只能由显式 `select_task` 建立，
- * 而锚点另有"任务级 `save_lesson` 懒建"这一个入口）。
+ * 软依赖：缺少 `agentTeams` 服务、调用者不是团队会话、任务不存在或属于别的团队时，
+ * 只返回 `unavailable` / `not-found`，不建锚点。
+ * 锚点镜像宿主的 status / owner / writeScopes（只做展示与提示），不吸收成员步骤或自维护时刻；
+ * 冲突告警现算不落盘；子代理不自动建档，绑定由 `select_task` 或团队任务级写入建立。
  */
 import { hash8 } from '../util/hash.js'
 
@@ -62,8 +56,7 @@ function hostCtxOf(exec) {
 }
 
 /**
- * 软探测 `ctx.get('agentTeams')`。cordis 里读它不需要 inject；没有 `ctx.get`（老宿主）
- * 或服务未装配时返回 null，整条团队路径因此不存在。
+ * 软探测 `ctx.get('agentTeams')`。没有 `ctx.get` 或服务未装配时返回 null。
  */
 export function teamServiceOf(exec) {
   const ctx = hostCtxOf(exec)
@@ -80,9 +73,8 @@ export function teamServiceOf(exec) {
  * 所以不存在的 id、别的团队的任务都会抛 `TEAM_TASK_NOT_FOUND` —— 这里归一成 `not-found`，
  * 让模型看到的错误与本地任务一致；软删（`status: 'deleted'`）同样按找不到处理。
  *
- * `disabled` 必须单独保留：团队模式关闭时宿主抛 `TEAM_DISABLED`，它不是"服务坏了"，
- * 归档/切换若把它当离线降级，就会在共享任务板上什么都没做时误报成功。
- * `includeDeleted` 只给归档后的复读用（`TEAM_TASK_PERSISTENCE_UNCONFIRMED` 时删除可能已可见）。
+ * `disabled` 保留团队模式关闭这一独立状态（宿主抛 `TEAM_DISABLED`），不能按服务不可用降级。
+ * `includeDeleted` 供归档后的复读使用（`TEAM_TASK_PERSISTENCE_UNCONFIRMED` 时墓碑可能已可见）。
  * @param {object} exec - 工具执行上下文。
  * @param {string} teamTaskId - `task-<n>`。
  * @param {{includeDeleted?: boolean}} [options]

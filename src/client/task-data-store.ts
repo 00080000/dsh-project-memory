@@ -194,7 +194,7 @@ if (SYNC_CHANNEL) {
     setDataState(prev => ({
       ...prev,
       tasks: Array.isArray(tasks) ? tasks : [],
-      // 旧版 broadcaster 没有 team 字段：保留本页已有的团队视图，别把新页面清空。
+      // 对端快照未带 team 字段时保留本页已有视图。
       team: team === undefined ? prev.team : (team && typeof team === 'object' ? team : null),
       archivedCount: typeof archivedCount === 'number' ? archivedCount : prev.archivedCount,
       // 只在同一会话内同步绑定：同项目不同会话的任务列表可以共享，绑定不能互相覆盖。

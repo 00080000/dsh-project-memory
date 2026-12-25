@@ -2563,11 +2563,8 @@ window.__ModuleLoader__.load({
 		}
 		// src/client/TeamView.tsx
 		/**
-		* 团队页：一个团队一张页，列出宿主共享任务板的任务。
-		*
-		* 页面只做三件事：切换（把任务信息交给模型，让模型自己重建待办）、查看原生详情、
-		* 归档（从宿主任务板删除并归档本地记忆锚点）。展开行只放操作按钮，不重复官方原生
-		* 任务板已经展示的信息。
+		* 团队页：列出宿主共享任务板的任务，提供切换（把任务信息交给模型重建待办）、
+		* 查看详情与归档（删除宿主任务并归档本地记忆锚点）。
 		*/
 		function statusLabel(task, t) {
 			return t(`team.status.${task.status}`);
@@ -3046,13 +3043,9 @@ window.__ModuleLoader__.load({
 			/**
 			* 只取数据，**不**顺手 switch。
 			*
-			* 旧实现在这里补一次 `/tasks switch <boundId>`（条件是"新 boundId 与内存里的不同"），
-			* 意图是刷新后让宿主 todo 跟随绑定任务。但那是多余的：宿主的 todo 清单是
-			* `sessionProjections` 里的 `todos` 单元（由 `todo/write` 事件折叠而来），重启/换标签页
-			* 都会从会话日志重建，不需要谁再推一次；而 switch 会 `session.append('todo/write')`，
-			* 于是"打开面板/切一次会话"就写一次会话历史（还顺手刷新任务的 lastActiveAt）。
-			* 真正的绑定动作都有明确入口：`select_task`、`/tasks switch`、面板卡片的切换按钮，
-			* 它们各自会推宿主清单（adoptStepsToSession），不需要巡检式补写。
+			* 刷新时不补发 `/tasks switch`：宿主 todo 清单由 `sessionProjections` 的 `todos` 单元折叠而来，
+			* 重启/换标签页会从会话日志重建；switch 则会写 `todo/write` 并刷新 lastActiveAt。
+			* 绑定动作有明确入口（`select_task`、`/tasks switch`、卡片切换按钮），各自推宿主清单。
 			*/
 			const refresh = async () => {
 				if (syncingRef.current) {

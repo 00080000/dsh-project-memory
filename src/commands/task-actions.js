@@ -11,7 +11,6 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
   ensureTeamTaskRecord,
   isTeamTaskId,
-  recheckTeamAnchor,
   resolveTeamTask,
   taskVisibility,
   taskVisibleTo,
@@ -37,6 +36,7 @@ function describeTask(t) {
 
 const TEAM_PROMPT_DESCRIPTION_MAX = 4000
 const TEAM_STATUS_LABELS = { pending: '待处理', in_progress: '进行中', completed: '已完成' }
+const ARCHIVE_RECHECK_CODES = new Set(['TEAM_TASK_DELETED', 'TEAM_TASK_NOT_FOUND', 'TEAM_TASK_STALE_REVISION'])
 
 function oneLine(value, max = 500) {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
@@ -119,21 +119,37 @@ function asTaskError(promise) {
   return promise.catch((err) => ({ kind: 'error', text: `[task] ${err?.message || err}` }))
 }
 
-/** 只归档本地记忆锚点并解绑；用于宿主服务不可用时的兜底与宿主删除后的幂等收尾。 */
+/** 触发一次异步反思；统一从当前会话解析路由。 */
+function fireTaskReflect(config, { llm, session, root, taskId, reason }) {
+  fireReflect(config, { llm }, root, taskId, reason, resolveRoute(session ? { agent: { session } } : undefined, config))
+}
+
+/** 归档本地记忆锚点并解绑所有会话。 */
 function archiveLocalTeamAnchor(store, anchor) {
-  if (!anchor) return false
-  let changed = false
-  if (!anchor.archived) {
-    anchor.archived = true
-    changed = true
+  if (!anchor) return
+  const unbound = store.removeBindingsForTask(anchor.id)
+  if (anchor.archived && !unbound) return
+  anchor.archived = true
+  anchor.updatedAt = new Date().toISOString()
+  store.markTasksDirty()
+  store.save()
+}
+
+/** 团队任务引用（宿主 task-<n> 或本地锚点 id）→ 宿主任务 id、团队树与已有锚点。 */
+function resolveTeamTarget({ store, agent, taskId, localRecord, needTeamId = false }) {
+  if (isTeamTaskId(taskId)) {
+    const teamId = teamIdOf({ agent })
+    return {
+      anchor: teamId ? store.getTask(teamMemoryTaskId(teamId, taskId)) || null : null,
+      hostTaskId: taskId,
+      teamId,
+    }
   }
-  if (store.removeBindingsForTask(anchor.id)) changed = true
-  if (changed) {
-    anchor.updatedAt = new Date().toISOString()
-    store.markTasksDirty()
-    store.save()
+  return {
+    anchor: localRecord,
+    hostTaskId: localRecord?.teamTaskId || null,
+    teamId: needTeamId ? (localRecord?.teamId || teamIdOf({ agent })) : null,
   }
-  return changed
 }
 
 /**
@@ -144,19 +160,9 @@ async function switchTeamTask({ config, cwd, sid, store, agent, taskId, localRec
   const now = new Date().toISOString()
   const root = projectRootFor(cwd, config)
   const prevBound = sid ? store.getBoundTaskId(sid) : null
-  let anchor = localRecord
-  let hostTaskId = null
-  let teamId = null
-  if (isTeamTaskId(taskId)) {
-    hostTaskId = taskId
-    teamId = teamIdOf({ agent })
-    if (!teamId) return { kind: 'error', text: `[task] 无法确定所属团队，不能切换团队任务: ${taskId}` }
-    anchor = store.getTask(teamMemoryTaskId(teamId, taskId)) || null
-  } else {
-    teamId = localRecord?.teamId || teamIdOf({ agent })
-    hostTaskId = localRecord?.teamTaskId || null
-    if (!hostTaskId) return { kind: 'error', text: `[task] 团队任务记录缺少宿主任务 id: ${taskId}` }
-  }
+  let { anchor, hostTaskId, teamId } = resolveTeamTarget({ store, agent, taskId, localRecord, needTeamId: true })
+  if (isTeamTaskId(taskId) && !teamId) return { kind: 'error', text: `[task] 无法确定所属团队，不能切换团队任务: ${taskId}` }
+  if (!hostTaskId) return { kind: 'error', text: `[task] 团队任务记录缺少宿主任务 id: ${taskId}` }
 
   const resolved = resolveTeamTask({ agent }, hostTaskId)
   let view = null
@@ -193,9 +199,9 @@ async function switchTeamTask({ config, cwd, sid, store, agent, taskId, localRec
   if (sid) anchor.lastSessionId = sid
   store.markTasksDirty()
   store.save()
-  // 反思钩子：切走旧任务异步收割（默认关）；团队目标此前被提前分流，钩子不能丢。
+  // 切走旧任务后异步反思（默认关）。
   if (prevBound && prevBound !== anchor.id) {
-    fireReflect(config, { llm }, root, prevBound, 'switch-away', resolveRoute(session ? { agent: { session } } : undefined, config))
+    fireTaskReflect(config, { llm, session, root, taskId: prevBound, reason: 'switch-away' })
   }
 
   const promptView = view || {
@@ -229,15 +235,7 @@ async function switchTeamTask({ config, cwd, sid, store, agent, taskId, localRec
  */
 async function archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRecord = null, session = null, llm = null }) {
   const root = projectRootFor(cwd, config)
-  let anchor = localRecord
-  let hostTaskId = null
-  if (isTeamTaskId(taskId)) {
-    hostTaskId = taskId
-    const teamId = teamIdOf({ agent })
-    if (teamId) anchor = store.getTask(teamMemoryTaskId(teamId, taskId)) || null
-  } else {
-    hostTaskId = localRecord?.teamTaskId || null
-  }
+  const { anchor, hostTaskId } = resolveTeamTarget({ store, agent, taskId, localRecord })
   if (!hostTaskId) return { kind: 'error', text: `[task] 无法归档团队任务: ${taskId}` }
   const title = anchor?.title || hostTaskId
   const anchorWasArchived = Boolean(anchor?.archived)
@@ -260,37 +258,33 @@ async function archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRe
           })
           hostDeleted = true
         } catch (err) {
+          const subject = resolved.view.subject || title
           if (err?.code === 'TEAM_TASK_PERSISTENCE_UNCONFIRMED') {
-            // 删除事件可能已经追加、在投影里可见，只是刷盘未确认；重读确认已删就仍收尾本地锚点，
-            // 否则会留下“团队页看不到任务、记忆锚点却仍挂着”的残留。
+            // 删除已可见但刷盘未确认；重读确认墓碑后照常收尾本地锚点。
             const after = resolveTeamTask({ agent }, hostTaskId, { includeDeleted: true })
-            if (after.ok && after.view.status === 'deleted') {
-              hostDeleted = true
-              persistenceUnconfirmed = true
-            } else {
-              return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
+            if (!after.ok || after.view.status !== 'deleted') {
+              return { kind: 'error', text: teamArchiveError(err, subject) }
             }
-          } else if (err?.code === 'TEAM_TASK_DELETED'
-            || err?.code === 'TEAM_TASK_NOT_FOUND'
-            || err?.code === 'TEAM_TASK_STALE_REVISION') {
-            // 读取后、删除前任务被并发删掉：重读墓碑/不存在，按“宿主任务已不存在”收尾本地锚点；
-            // 修订过期但任务仍在时仍报错，避免把真正的并发修改当删除吞掉。
+            hostDeleted = true
+            persistenceUnconfirmed = true
+          } else if (ARCHIVE_RECHECK_CODES.has(err?.code)) {
+            // 读取后、删除前任务被并发删除：复读确认后按“已不存在”收尾；任务仍在则保留重试错误。
             const after = resolveTeamTask({ agent }, hostTaskId, { includeDeleted: true })
             const gone = (after.ok && after.view.status === 'deleted') || after.reason === 'not-found'
             if (!gone) {
-              return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
+              return { kind: 'error', text: teamArchiveError(err, subject) }
             }
             degradeNote = '宿主团队任务已不存在'
           } else {
-            return { kind: 'error', text: teamArchiveError(err, resolved.view.subject || title) }
+            return { kind: 'error', text: teamArchiveError(err, subject) }
           }
         }
       }
     } else if (resolved.reason === 'not-found') {
       degradeNote = '宿主团队任务已不存在'
     } else if (resolved.reason === 'disabled') {
-      // 团队模式已关闭：宿主没有删除任务，不能把本地锚点归档成“假成功”。
-      return { kind: 'error', text: teamArchiveError({ code: 'TEAM_DISABLED', message: resolved.error }, title) }
+      // 团队模式已关闭：宿主任务未删除，本地锚点保持原样。
+      return { kind: 'error', text: teamArchiveError({ code: 'TEAM_DISABLED' }, title) }
     } else {
       degradeNote = '宿主团队服务不可用，仅归档本地记忆锚点'
     }
@@ -302,9 +296,9 @@ async function archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRe
     return { kind: 'error', text: anchor ? `[task] 已归档: ${title}` : `[task] 找不到团队任务: ${taskId}` }
   }
   archiveLocalTeamAnchor(store, anchor)
-  // 反思钩子：归档即收割；团队动作此前绕过了通用 archive 分支。
+  // 归档后异步反思（默认关）。
   if (anchor && !anchorWasArchived) {
-    fireReflect(config, { llm }, root, anchor.id, 'archive', resolveRoute(session ? { agent: { session } } : undefined, config))
+    fireTaskReflect(config, { llm, session, root, taskId: anchor.id, reason: 'archive' })
   }
   const note = hostDeleted
     ? (persistenceUnconfirmed
@@ -316,8 +310,7 @@ async function archiveTeamTask({ config, cwd, sid, store, agent, taskId, localRe
 
 /**
  * raw 去掉前 n 个空白分隔 token 后的**原始剩余文本**（保留内部空白与引号）。
- * 旧写法 `raw.split(/\s+/).slice(n).join(' ')` 会把标题/JSON 里的连续空格压成一个，
- * `/tasks rename <id> "a  b"` 于是改名成 "a b"。
+ * `/tasks rename <id> "a  b"` 保留标题里的连续空白。
  */
 function restAfter(raw, n) {
   let i = 0
@@ -351,10 +344,8 @@ function withTaskSnapshot(config, cwd, sid, store, note, exec = null) {
 /**
  * 任务动作处理器。
  *
- * ⚠️ 这里返回的定义**不再作为宿主命令注册**：合并后唯一的用户命令是 `/tasks`
- * （见 workflow.js），本处理器是它的子动词分支（`/tasks switch|archive|unbind|rename|todos …`），
- * 由卡片按钮经 remote.commands.execute 驱动。`name` / `description` / `input` 因此只剩说明意义，
- * 真正被使用的是 `handler`——它读 `invocation.rawInput` 自行分词，合并前后一字未变。
+ * 定义仅作为 `/tasks` 的子动词分派（见 workflow.js），由卡片按钮经 remote.commands.execute 驱动；
+ * `handler` 读 `invocation.rawInput` 自行分词，`name` / `description` / `input` 仅作说明。
  * @param {object} config - 插件配置
  * @param {object} ctx - 宿主上下文
  * @returns {{name: string, description: string, input: object, handler: Function}}
@@ -519,10 +510,6 @@ export function taskCommandDefinition(config, ctx) {
           if (task.teamTaskId) {
             return asTaskError(switchTeamTask({ config, cwd, sid, store, agent, taskId, localRecord: task, session, llm: ctx?.llm }))
           }
-          // 原始锚点不经过宿主视图：绑定前补一次复核，宿主已删的任务不再切进来。
-          const check = recheckTeamAnchor({ agent }, task)
-          if (!check.ok && check.reason === 'not-found') return { kind: 'error', text: `[task] 团队任务已不存在: ${task.title}` }
-          if (!check.ok) return { kind: 'error', text: `[task] 读取团队任务失败: ${check.error}` }
           const prevBound = sid ? store.getBoundTaskId(sid) : null
           if (task.archived) task.archived = false
           if (sid) {
@@ -532,17 +519,15 @@ export function taskCommandDefinition(config, ctx) {
           task.lastActiveAt = task.updatedAt
           store.markTasksDirty() // switch 会解归档：这条也要落进 tasks.json（不只是 binding）
           store.save()
-          // 反思钩子：切走旧任务异步收割（默认关）
+          // 切走旧任务后异步反思（默认关）。
           if (prevBound && prevBound !== task.id) {
-            fireReflect(config, { llm: ctx?.llm }, root, prevBound, 'switch-away', resolveRoute(session ? { agent: { session } } : undefined, config))
+            fireTaskReflect(config, { llm: ctx?.llm, session, root, taskId: prevBound, reason: 'switch-away' })
           }
           // 反向接管：切换成功后把任务步骤推成宿主 todo/write（dsh 清单跟随）；空步骤也要推空。
-          // 团队锚点只共享记忆：推空清单会清掉当前成员自己的 todo，跳过。
-          if (shouldAdoptToHost(config) && !task.teamTaskId) {
+          if (shouldAdoptToHost(config)) {
             adoptStepsToSession(session, task, { force: true })
           }
-          const teamNote = task.teamTaskId ? '；团队任务只共享任务级记忆（步骤请用宿主团队任务板）' : ''
-          const note = `已切换绑定: ${describeTask(task)}${sid ? '' : '（拿不到会话 id，未持久绑定）'}${teamNote}`
+          const note = `已切换绑定: ${describeTask(task)}${sid ? '' : '（拿不到会话 id，未持久绑定）'}`
           return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 
@@ -562,10 +547,9 @@ export function taskCommandDefinition(config, ctx) {
           store.removeBindingsForTask(task.id)
           store.markTasksDirty()
           store.save()
-          // 反思钩子：归档即收割（默认关）
-          fireReflect(config, { llm: ctx?.llm }, root, taskId, 'archive', resolveRoute(session ? { agent: { session } } : undefined, config))
-          const teamNote = task.teamTaskId ? '；仅本地记忆锚点，宿主团队任务未变' : ''
-          const note = `已归档: ${describeTask(task)}（select_task 可恢复）${teamNote}`
+          // 归档后异步反思（默认关）。
+          fireTaskReflect(config, { llm: ctx?.llm, session, root, taskId: task.id, reason: 'archive' })
+          const note = `已归档: ${describeTask(task)}（select_task 可恢复）`
           return withTaskSnapshot(config, cwd, sid, store, note, agent ? { agent } : null)
         }
 

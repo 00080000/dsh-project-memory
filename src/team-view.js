@@ -1,7 +1,5 @@
 /**
- * 团队视图载荷：把宿主团队任务板与本地记忆锚点合并成一份面板数据。
- *
- * 这份数据只服务展示，不参与任务状态变更：
+ * 团队视图载荷：把宿主团队任务板与本地记忆锚点合并成面板数据，只服务展示：
  *   - 任务状态 / 标题 / owner / 依赖 / 写域以宿主 `agentTeams.listTasks()` 为准；
  *   - 本地只补 `insights`、最后 owner、最后活跃时间这些宿主没有的事实；
  *   - 宿主不可用时退回本地锚点并标 `degraded`，绝不把别的团队混进来。
@@ -148,7 +146,7 @@ export function buildTeamView({ store, agent = null, boundTaskId = null } = {}) 
       degraded = true
     }
   } else if (service && typeof service.listTasks === 'function') {
-    // 老宿主没有 isEnabled：有团队服务就按开启处理，别把历史任务藏起来。
+    // 缺少 isEnabled 时，有团队服务就按开启处理，已有任务照常显示。
     enabled = true
   } else {
     degraded = true
@@ -165,8 +163,7 @@ export function buildTeamView({ store, agent = null, boundTaskId = null } = {}) 
       if (Array.isArray(listed)) views = listed
       else degraded = true
     } catch (err) {
-      // 团队模式关闭不是服务降级：宿主同样会抛 TEAM_DISABLED，展示历史锚点即可，
-      // 不要同时挂出“服务不可用”的告警（操作按钮按 enabled=false 禁用）。
+      // 团队模式关闭（TEAM_DISABLED）只标 enabled=false；其余读取失败按服务降级。
       if (err?.code === 'TEAM_DISABLED') enabled = false
       else degraded = true
     }

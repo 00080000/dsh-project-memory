@@ -1,9 +1,6 @@
 /**
- * 团队页：一个团队一张页，列出宿主共享任务板的任务。
- *
- * 页面只做三件事：切换（把任务信息交给模型，让模型自己重建待办）、查看原生详情、
- * 归档（从宿主任务板删除并归档本地记忆锚点）。展开行只放操作按钮，不重复官方原生
- * 任务板已经展示的信息。
+ * 团队页：列出宿主共享任务板的任务，提供切换（把任务信息交给模型重建待办）、
+ * 查看详情与归档（删除宿主任务并归档本地记忆锚点）。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'

@@ -26,7 +26,7 @@ import { pickSessionId } from './session-id.js'
 import css from './TaskPanel.module.css'
 
 const STATUS_CYCLE = ['pending', 'in_progress', 'completed'] as const
-// 视图列表的唯一事实来源在 UI store（`/` 菜单那三行也读它）；这里不再抄一份。
+// 视图列表的唯一事实来源在 UI store（`/` 菜单那三行也读它）。
 const VIEW_CYCLE = PANEL_VIEWS
 
 function useSessionId(ctx: any): string | null {
@@ -160,13 +160,9 @@ function TaskPanelView({ ctx }: { ctx: any }) {
   /**
    * 只取数据，**不**顺手 switch。
    *
-   * 旧实现在这里补一次 `/tasks switch <boundId>`（条件是"新 boundId 与内存里的不同"），
-   * 意图是刷新后让宿主 todo 跟随绑定任务。但那是多余的：宿主的 todo 清单是
-   * `sessionProjections` 里的 `todos` 单元（由 `todo/write` 事件折叠而来），重启/换标签页
-   * 都会从会话日志重建，不需要谁再推一次；而 switch 会 `session.append('todo/write')`，
-   * 于是"打开面板/切一次会话"就写一次会话历史（还顺手刷新任务的 lastActiveAt）。
-   * 真正的绑定动作都有明确入口：`select_task`、`/tasks switch`、面板卡片的切换按钮，
-   * 它们各自会推宿主清单（adoptStepsToSession），不需要巡检式补写。
+   * 刷新时不补发 `/tasks switch`：宿主 todo 清单由 `sessionProjections` 的 `todos` 单元折叠而来，
+   * 重启/换标签页会从会话日志重建；switch 则会写 `todo/write` 并刷新 lastActiveAt。
+   * 绑定动作有明确入口（`select_task`、`/tasks switch`、卡片切换按钮），各自推宿主清单。
    */
   const refresh = async (): Promise<void> => {
     if (syncingRef.current) {

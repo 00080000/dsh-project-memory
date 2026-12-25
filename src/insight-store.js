@@ -969,9 +969,8 @@ export function saveInsight({ store, globalStore, raw, scope, taskId, cfg, sourc
     if (!store || !taskId) return { ok: false, error: 'task 级写入需要 taskId' }
     const task = store.getTask(taskId)
     if (!task) return { ok: false, error: `任务不存在: ${taskId}` }
-    // 归档任务 = 已停止续做：普通写入在 recall（visibleInsights）里不可见，必须先解归档；
-    // 但反思草稿例外——归档正是收割时机，且 draftOnly 路径只落到本任务的隐藏草稿，
-    // 不会进 recall / project / global，等任务恢复后仍可查看确认。
+    // 归档任务停止续做：普通写入需先解归档；反思草稿例外，只落本任务的隐藏草稿
+    // （不进 recall / project / global，恢复任务后可查看确认）。
     const reflectDraft = source === 'reflect' && raw.draft === true
     if (task.archived && !reflectDraft) return { ok: false, error: `任务已归档: ${taskId}（先 select_task 解归档再写入）` }
     return saveTaskInsight(store, globalStore, task, raw, cfg2, now, source, cosine, taskVisible)

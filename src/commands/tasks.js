@@ -58,7 +58,7 @@ export function buildTaskPayload(tasks, boundId, archived, root = null, team = n
 /**
  * 生成 /tasks 类快照的完整输出文本（人类可读总览 + JSON 载荷）。
  * `exec`（`{ agent }`）给定时就只保留该会话可见的任务：快照会写进会话历史，
- * 别队的团队锚点连同 insight id/标题都不能从这里漏给模型；没有 agent 上下文时按旧行为展示全部。
+ * 别队的团队锚点连同 insight id/标题都不能从这里漏给模型；没有 agent 上下文时展示全部。
  * @param {object} config
  * @param {string} cwd
  * @param {string|null} sid
@@ -70,7 +70,7 @@ export function renderTaskSnapshot(config, cwd, sid, exec = null) {
   const store = new ProjectMemoryStore(memoryRootFor(root, config.memoryDir)).load()
   const visible = exec ? taskVisibility(exec) : null
   const allTasks = visible ? store.getTasks().filter(visible) : store.getTasks()
-  // 团队任务从工作流页移走：它们是宿主任务板的镜像，统一进团队页。
+  // 团队任务统一进「团队」页；工作流页只放本地任务。
   const localTasks = allTasks.filter((task) => !task.teamTaskId)
   // 最近活跃的在前：面板/`/tasks`/list_tasks 三处同一份顺序（见 util/task-view.js）。
   const boundId = sid ? store.getBoundTaskId(sid) : null
@@ -100,7 +100,7 @@ export function renderTaskSnapshot(config, cwd, sid, exec = null) {
     const fileLine = files.length ? `\n  文件: ${files.join(', ')}${t.files.length > 8 ? ' …' : ''}` : ''
     lines.push(`● ${t.title}${marker}  步骤 ${progress}${step} · ${timeAgo(t.lastActiveAt || t.updatedAt)}${fileLine}`)
   }
-  if (boundTeam) lines.push('', `当前绑定团队任务 ${boundTeam.id}（在「团队」页查看/展示）。`)
+  if (boundTeam) lines.push('', `当前绑定团队任务 ${boundTeam.id}（在「团队」页查看）。`)
   lines.push('', '续接/改名/归档：直接告诉模型（list_tasks / select_task / archive_task）。')
   const humanText = lines.join('\n')
   const payload = buildTaskPayload(active, boundId, archived, root, team)
