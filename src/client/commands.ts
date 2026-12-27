@@ -1,5 +1,5 @@
 /**
- * 客户端命令调用层：所有 `remote.commands.execute` 只走这里。
+ * 客户端命令调用层：所有 `remote:commands.execute` 只走这里（旧宿主名由 service() 兼容）。
  *
  * 三件事必须集中在一处，否则每个调用点都会各漏一项：
  *  - 超时/取消（宿主 RPC 不返回时不能把面板永久锁死）；
@@ -37,7 +37,7 @@ export async function invokeCommand(
   line: string,
   timeoutMs = 15_000,
 ): Promise<InvokeResult> {
-  const commands = service(ctx, 'remote.commands')
+  const commands = service(ctx, 'remote:commands')
   if (!sessionId || !commands || typeof commands.execute !== 'function') {
     return { ok: false, text: '', error: 'no-channel' }
   }

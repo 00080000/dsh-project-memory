@@ -195,7 +195,7 @@ These commands are for **maintaining the plugin code** — regular users do not 
 
 ```bash
 npm install
-npm test                    # 1213 tests
+npm test                    # 1222 tests
 npm run eval:injection      # synthetic pool P/R: precision 0.93 / recall 1.00, + a 3-scenario hint-only group
 npm run eval:injection -- --store .dsh-project-memory/insights.json   # replay on YOUR store; control group is a hard gate
 npm run selfcheck:triggers  # which entries can still push, which declarations are dead (reads your local store)
@@ -203,6 +203,8 @@ npm run bench -- /path/to/project   # index/query performance on any project —
 npm run bench:peak          # peak-RSS budget of maxFileSizeMb, measured on a 1–50 MB ladder
 npm run schema:size         # per-tool fixed prompt cost: chars and a same-scale token estimate
 ```
+
+When building the client inside WSL, run `npm install` inside that WSL distribution first. Native build bindings for rolldown/lightningcss are installed per platform, so a `node_modules` tree created on the Windows host cannot be reused for a WSL build.
 
 Release notes live in [`CHANGELOG.md`](CHANGELOG.md) and on [GitHub Releases](https://github.com/00080000/dsh-project-memory/releases).
 

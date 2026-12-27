@@ -9,7 +9,7 @@
 //   2. 宽限期后仍缺服务 → **一条**点名缺失项的 console.warn（不是静默消失）；
 //   3. 服务齐全 → 不误报；缺服务 → 面板**真的渲染出原因**（不只是打日志）；
 //   4. 宿主替身按**真实 cordis 形状**建模（扁平服务表 + inject 门控的属性读），
-//      `remote.commands` 这种子命名空间只有整名读法能读到 → 数据通道真的通（不再误报降级）；
+//      `remote:commands`（旧宿主 `remote.commands`）这种子命名空间只有整名读法能读到；
 //   5. 源码里不得再出现 `ctx.<必需服务>` 直接取值、也不得顺着父服务取子命名空间。
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -115,7 +115,7 @@ const sessionsStub = () => ({
   },
 })
 /**
- * `remote.commands` 替身（数据通道）。`calls` 记录 execute 调用 —— 断言"通道真的通了"，
+ * `remote:commands` 替身（数据通道）。`calls` 记录 execute 调用 —— 断言"通道真的通了"，
  * 而不只是"没渲染降级行"。
  */
 const commandsStub = (calls) => ({
@@ -131,14 +131,14 @@ const inputTriggersStub = (sources) => ({ registerSource: (source) => { sources.
  * 最小 client 宿主替身 —— 形状按**真实 cordis 装配**建模，不是"能跑就行"：
  *
  *  - 服务注册在**扁平表**里（cordis `provide(name, value)` 的键就是整名），`ctx.get(name)` 读它；
- *  - `remote.commands` 是**独立注册**的服务，`remote` 服务对象上**没有** `commands` 属性；
+ *  - `remote:commands` 是**独立注册**的服务，`remote` 服务对象上**没有** `commands` 属性；
  *  - 属性读（`ctx.remote` / `ctx['remote.commands']`）按 cordis 的 inject 门控**抛错**：
  *    本插件顶层 inject 为空，属性路径读不到任何服务。
  *
- * 这三条正是"宿主明明有 remote.commands、插件却报缺"的复现条件。旧替身是
+ * 这三条正是"宿主明明有 remote:commands、插件却报缺"的复现条件。旧替身是
  * `ctx.remote = { commands }`（子命名空间挂在父服务对象上、且没有 ctx.get），于是测试全绿、
  * 线上降级 —— 替身的形状必须跟宿主一致，否则它只是在验证自己的假设。
- * @param options.services 装配里**存在**的服务名，列到什么有什么（如 'remote' / 'remote.commands'）
+ * @param options.services 装配里**存在**的服务名，列到什么有什么（如 'remote' / 'remote:commands'）
  * @param options.nested 老宿主形状：子命名空间只作为父服务对象的属性存在
  * @param options.bare 老宿主：连 `ctx.get` / `ctx.inject` 都没有，软依赖只剩属性回退那条路
  * @param options.activeLocale `locale` 服务报的语言
@@ -147,7 +147,7 @@ function fakeHost({ services = [], nested = false, bare = false, activeLocale = 
   const regs = []       // slots.register 记录
   const sources = []    // inputTriggers.registerSource 记录
   const scheduled = []  // ctx.setTimeout 捕获（宽限期检查），测试里手动触发
-  const calls = []      // remote.commands.execute 记录
+  const calls = []      // remote:commands.execute 记录
   const registry = Object.create(null)   // cordis 扁平服务表：整名 → 实现
   const props = { setTimeout: (fn) => { scheduled.push(fn); return 0 } }
 
@@ -157,10 +157,17 @@ function fakeHost({ services = [], nested = false, bare = false, activeLocale = 
     // 真实形状：`remote` 服务对象上不带 commands；nested 形状才把它挂在父对象上。
     registry.remote = nested ? { commands: commandsStub(calls) } : { $host: {} }
   }
+  if (services.includes('remote:commands') && !nested) registry['remote:commands'] = commandsStub(calls)
   if (services.includes('remote.commands') && !nested) registry['remote.commands'] = commandsStub(calls)
   if (services.includes('locale')) registry.locale = localeStub(activeLocale)
   if (services.includes('inputTriggers')) registry.inputTriggers = inputTriggersStub(sources)
   if (services.includes('configForms')) registry.configForms = { get: () => null, whileServed: () => {} }
+  if (services.includes('std:timer')) {
+    registry['std:timer'] = {
+      timeout: (fn) => { scheduled.push(fn); return () => {} },
+      setTimeout: (fn) => { scheduled.push(fn); return () => {} },
+    }
+  }
 
   // 老宿主：服务以普通属性暴露，没有 ctx.get，属性路径是唯一读法。
   if (bare) Object.assign(props, registry)
@@ -192,7 +199,7 @@ function fakeHost({ services = [], nested = false, bare = false, activeLocale = 
   return { ctx, regs, sources, scheduled, calls }
 }
 
-/** 触发宽限期检查（`later()` 把回调交给了替身的 setTimeout）。 */
+/** 触发宽限期检查（`later()` 把回调交给了替身的计时器）。 */
 function runGraceChecks(host) {
   const pending = host.scheduled.splice(0)
   for (const fn of pending) fn()
@@ -237,11 +244,46 @@ const client = loadClient()
   const after = captureWarnings(() => { runGraceChecks(host) })
   const degraded = after.filter((w) => w.includes('degraded'))
   assert.equal(degraded.length, 1, `过了宽限期仍然缺服务 → 恰好一条告警（静默才是要修的形态）：${after.join(' | ')}`)
-  for (const name of ['slots', 'sessions', 'remote', 'remote.commands', 'locale']) {
+  for (const name of ['slots', 'sessions', 'remote', 'remote:commands', 'locale']) {
     assert.ok(degraded[0].includes(name), `告警必须点名缺失的服务：漏了 ${name}（${degraded[0]}）`)
   }
   assert.deepEqual(captureWarnings(() => { runGraceChecks(host) }), [], '宽限检查是一次性的（不刷屏）')
   ok('顶层 inject 为空；缺服务时 apply 跑完，宽限后一条告警点名所有缺失项')
+}
+
+// ---- 1b. DSH 0.4 计时器：`std:timer` 软读取，不依赖需要注入的 ctx.setTimeout ----
+{
+  const host = fakeHost({ services: ['std:timer'], bare: true })
+  host.ctx.setTimeout = undefined
+  host.ctx.timeout = undefined
+  captureWarnings(() => { client.apply(host.ctx) })
+  const after = captureWarnings(() => { runGraceChecks(host) })
+  assert.ok(after.some((w) => w.includes('degraded')),
+    '宿主只有 std:timer 时也要能安排宽限检查并点名缺失服务')
+  ok('std:timer 软读取：不注入计时器也可安排降级检查')
+}
+
+// ---- 1c. ctx.setTimeout 存在但调用抛错：仍须退回全局定时器 ----
+{
+  const originalSetTimeout = globalThis.setTimeout
+  const pending = []
+  globalThis.setTimeout = (fn, delay) => {
+    pending.push(fn)
+    return { unref() {} }
+  }
+  try {
+    const host = fakeHost({ services: [], bare: true })
+    host.ctx.setTimeout = () => {
+      throw new Error('cannot get property "setTimeout" without inject')
+    }
+    captureWarnings(() => { client.apply(host.ctx) })
+    assert.equal(pending.length, 1, 'ctx.setTimeout 抛错后必须仍由全局定时器安排宽限检查')
+    const after = captureWarnings(() => { pending.splice(0).forEach((fn) => fn()) })
+    assert.ok(after.some((w) => w.includes('degraded')), '全局定时器触发的宽限检查仍须点名缺失服务')
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+  }
+  ok('ctx.setTimeout 抛错时仍退回全局定时器')
 }
 
 // ---- 2. 只有 slots：面板挂载成功，告警只点名真正缺的那些 ----
@@ -255,13 +297,13 @@ const client = loadClient()
   const line = captureWarnings(() => { runGraceChecks(host2) }).find((w) => w.includes('degraded'))
   assert.ok(line, '缺 sessions/remote/locale 时要告警')
   assert.ok(!line.includes('slots'), `slots 明明在，不该被点名：${line}`)
-  assert.ok(line.includes('remote.commands'), `数据通道缺失必须点名：${line}`)
+  assert.ok(line.includes('remote:commands'), `数据通道缺失必须点名：${line}`)
   ok('只有 slots 的宿主：面板照常挂载，告警只点名真正缺的服务')
 }
 
 // ---- 3. 服务齐全（真实扁平形状）：不误报，面板与 `/` 源都注册 ----
 {
-  const host = fakeHost({ services: ['slots', 'sessions', 'remote', 'remote.commands', 'locale', 'inputTriggers'] })
+  const host = fakeHost({ services: ['slots', 'sessions', 'remote', 'remote:commands', 'locale', 'inputTriggers'] })
   const warns = captureWarnings(() => { client.apply(host.ctx) })
   assert.deepEqual(warns, [], '服务齐全时 apply 不该有任何告警')
   runGraceChecks(host)
@@ -288,29 +330,41 @@ const client = loadClient()
   captureWarnings(() => { client.apply(host.ctx) })
   const texts = renderPanelText(host.regs)
   const joined = texts.join(' | ')
-  assert.ok(joined.includes('插件降级：缺少客户端服务 remote, remote.commands'),
+  assert.ok(joined.includes('插件降级：缺少客户端服务 remote, remote:commands'),
     `面板必须显示降级原因与缺失项：${joined}`)
   assert.ok(!joined.includes('还没有会话'), '会话服务在，就不该误报"还没有会话"')
   ok('缺 remote：面板渲染出降级原因（中文），且不误报会话缺失')
 }
 
-// ---- 5. 真实宿主形状：`remote.commands` 是独立注册的扁平服务（父对象上没有 commands） ----
+// ---- 5. DSH 0.4 宿主形状：`remote:commands` 是独立注册的扁平服务（父对象上没有 commands） ----
 // 这一条是回归闸门。旧实现按属性路径读（`service(ctx, 'remote')?.commands`），而属性路径在
 // 真实装配里是 **inject 门控**的：顶层 inject 为空 → 抛 `cannot get property "remote.commands"
-// without inject` → 被软探测吞掉 → 判成"服务缺失"。于是宿主明明提供了 remote.commands，
-// 面板却常年挂着降级行。宿主自己读子命名空间也是走 `ctx.get('remote.commands')`。
+// without inject` → 被软探测吞掉 → 判成"服务缺失"。于是宿主明明提供了数据通道，
+// 面板却常年挂着降级行。这里按 DSH 0.4 的规范键名 `remote:commands` 建模。
 {
-  const host = fakeHost({ services: ['slots', 'sessions', 'remote', 'remote.commands', 'locale'] })
+  const host = fakeHost({ services: ['slots', 'sessions', 'remote', 'remote:commands', 'locale'] })
   const warns = captureWarnings(() => { client.apply(host.ctx) })
   runGraceChecks(host)
-  assert.deepEqual(warns, [], '扁平注册的 remote.commands 必须被认出来（不得误报降级）')
+  assert.deepEqual(warns, [], '扁平注册的 remote:commands 必须被认出来（不得误报降级）')
 
   const joined = renderPanelText(host.regs).join(' | ')
   assert.ok(!joined.includes('插件降级'), `面板不得显示降级行（宿主的五个服务都在）：${joined}`)
   assert.ok(host.calls.length > 0,
-    '数据通道要真的用起来：面板挂载后的刷新必须经 remote.commands.execute 走一趟')
+    '数据通道要真的用起来：面板挂载后的刷新必须经 remote:commands.execute 走一趟')
   assert.ok(host.calls.every((c) => c.sessionId === 'sess_1'), `命令要带会话 id：${JSON.stringify(host.calls)}`)
-  ok('真实宿主形状：remote.commands 按整名读到 —— 不误报降级，数据通道真的 execute')
+  ok('DSH 0.4 宿主形状：remote:commands 按规范整名读到 —— 不误报降级，数据通道真的 execute')
+}
+
+// ---- 5b. 旧宿主扁平注册：仍认 legacy `remote.commands` 整名 ----
+{
+  const host = fakeHost({ services: ['slots', 'sessions', 'remote', 'remote.commands', 'locale'] })
+  const warns = captureWarnings(() => { client.apply(host.ctx) })
+  runGraceChecks(host)
+  assert.deepEqual(warns, [], '旧版 remote.commands 扁平服务仍须被认出来')
+  const joined = renderPanelText(host.regs).join(' | ')
+  assert.ok(!joined.includes('插件降级'), `旧宿主不得显示降级行：${joined}`)
+  assert.ok(host.calls.length > 0, '旧宿主的数据通道也要真的 execute')
+  ok('旧宿主形状：legacy remote.commands 整名仍可读取')
 }
 
 // ---- 6. 老宿主形状：子命名空间挂在父服务对象上（属性回退那条路不许被删掉） ----

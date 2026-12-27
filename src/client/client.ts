@@ -14,7 +14,7 @@
  * 默认 click-through，条目自身需开启 pointer-events。
  *
  * 只依赖宿主 seed 提供的模块（react / dsh-client-ui-primitives），
- * 数据经 remote.commands.execute 执行 /tasks 命令获取 JSON 快照。
+ * 数据经 remote:commands.execute 执行 /tasks 命令获取 JSON 快照（旧宿主别名由 services.ts 兼容）。
  *
  * 另有一个可选增强：自建的 `/` 菜单源（slash.ts），把三条命令收进一个带图标和
  * 小节标题的「工作流」组。它**整体是可选的**——宿主没有 slash 触发器服务时静默跳过。
@@ -57,7 +57,7 @@ function registerSlashSource(ctx: any): void {
   }
   try {
     // 只等真正用到的两项：`inputTriggers` 是注册入口，`sessions` 用来消费触发 token。
-    // 那三行**不发宿主命令**（纯客户端开面板页），所以不把 `remote.commands` 写进这里 ——
+    // 那三行**不发宿主命令**（纯客户端开面板页），所以不把 `remote:commands` 写进这里 ——
     // 少一个装配期门控，就少一种"菜单组永远不出现"的静默形态。
     ctx.inject(['inputTriggers', 'sessions'], (scope: any) => {
       try {

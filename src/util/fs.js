@@ -1127,9 +1127,43 @@ export function normalizeCitationFiles(files, root) {
   return { files: kept, dropped }
 }
 
-export function storeKey(rel, platform = process.platform) {
+/** WSL 的 Windows 盘挂载路径（`/mnt/c`、`/mnt/d/…`）；普通 `/mnt/data` 不算。 */
+function isWslDrivePath(value) {
+  return typeof value === 'string' && /^\/mnt\/[a-z](?:\/|$)/i.test(value)
+}
+
+/** WSL 的 Windows 盘根（`/mnt/c`）相当于 `C:\`，属于不可被 allow 放开的文件系统根。 */
+function isWslDriveRoot(key) {
+  return /^\/mnt\/[a-z]$/.test(key)
+}
+
+/** WSL Windows 家目录的根（`/mnt/c/Users/<name>`）；其子目录仍可作为项目根。 */
+function isWslWindowsUserProfile(key) {
+  return /^\/mnt\/[a-z]\/users\/[^/]+$/.test(key)
+}
+
+/**
+ * 运行环境是否为 WSL：先认发行版注入的环境变量，再用内核版本兜底（环境变量可能被清洗）。
+ * 原生 Linux/macOS/Windows 返回 false。
+ */
+function detectWsl(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return false
+  if (env?.WSL_DISTRO_NAME || env?.WSL_INTEROP) return true
+  try {
+    return /microsoft|wsl/i.test(readFileSync('/proc/sys/kernel/osrelease', 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+const IS_WSL = detectWsl()
+
+export function storeKey(rel, platform = process.platform, wsl = platform === process.platform ? IS_WSL : false) {
   if (platform === 'win32') rel = stripWindowsNamespace(rel, platform)
-  return platform === 'win32' || platform === 'darwin' ? rel.toLowerCase() : rel
+  if (platform === 'win32' || platform === 'darwin') return rel.toLowerCase()
+  // DrvFs 默认大小写不敏感：同一 Windows 盘目录的不同大小写写法必须命中同一缓存/策略键。
+  // 只折叠 WSL 的 /mnt/<盘符> 根路径，不误伤大小写敏感的 ext4 项目与普通 /mnt/data 挂载。
+  return wsl && isWslDrivePath(rel) ? rel.toLowerCase() : rel
 }
 
 /** store 目录名（配置项 `memoryDir`；调用方可能来自工具参数，缺省时兜底成默认值）。 */
@@ -1255,6 +1289,7 @@ export function collectUnsafeRootSets({
   tmp = os.tmpdir(),
   env = process.env,
   pathApi = path,
+  wsl = platform === process.platform ? IS_WSL : false,
 } = {}) {
   const set = new Set()
   const sharedTemp = new Set()
@@ -1266,7 +1301,7 @@ export function collectUnsafeRootSets({
     } catch {
       return
     }
-    target.add(storeKey(abs, platform))
+    target.add(storeKey(abs, platform, wsl))
   }
   const add = push(set)
   const addTemp = push(sharedTemp)
@@ -1320,6 +1355,16 @@ export function collectUnsafeRootSets({
       add(p)
     }
   }
+  if (wsl) {
+    // WSL 的 /mnt/<盘符> 是 Windows 文件系统根；盘内系统目录与用户目录层级同 Windows。
+    // 只在精确目录上拒绝：其下的具体项目目录（如 /mnt/c/Users/me/project）照常可用。
+    const driveDirs = ['Windows', 'Program Files', 'Program Files (x86)', 'ProgramData', 'Users', 'System Volume Information', '$Recycle.Bin', 'Recovery']
+    for (const drive of 'abcdefghijklmnopqrstuvwxyz') {
+      for (const name of ['', ...driveDirs]) {
+        add(`/mnt/${drive}${name ? `/${name}` : ''}`)
+      }
+    }
+  }
   return { unsafe: set, sharedTemp }
 }
 
@@ -1359,7 +1404,7 @@ function expandHomeEntry(value, home, pathApi) {
   return value
 }
 
-function normalizeRootPolicyEntries(list, field, { platform, pathApi, home, warn }) {
+function normalizeRootPolicyEntries(list, field, { platform, pathApi, home, wsl, warn }) {
   const out = []
   if (list === undefined || list === null) return out
   if (!Array.isArray(list)) {
@@ -1410,7 +1455,7 @@ function normalizeRootPolicyEntries(list, field, { platform, pathApi, home, warn
       )
       continue
     }
-    out.push({ abs, key: storeKey(abs, platform), raw: value })
+    out.push({ abs, key: storeKey(abs, platform, wsl), raw: value })
   }
   return out
 }
@@ -1430,6 +1475,7 @@ function isCompiledRootPolicy(value) {
 export function compileRootPolicy(config, opts = {}) {
   const platform = opts.platform || process.platform
   const pathApi = opts.pathApi || path
+  const wsl = typeof opts.wsl === 'boolean' ? opts.wsl : (platform === process.platform ? IS_WSL : false)
   const home = Object.prototype.hasOwnProperty.call(opts, 'home') ? opts.home : safeHomedir()
   const warn = opts.warn
   const rawRoots = config && typeof config === 'object' ? config.roots : undefined
@@ -1444,7 +1490,7 @@ export function compileRootPolicy(config, opts = {}) {
 
   const entries = {}
   for (const field of ROOT_POLICY_FIELDS) {
-    entries[field] = normalizeRootPolicyEntries(roots[field], field, { platform, pathApi, home, warn })
+    entries[field] = normalizeRootPolicyEntries(roots[field], field, { platform, pathApi, home, wsl, warn })
   }
 
   let builtin = opts.unsafeDirs || null
@@ -1452,7 +1498,7 @@ export function compileRootPolicy(config, opts = {}) {
   if (!builtin || !sharedTemp) {
     // 只有完全没传模拟参数时才复用模块级集合；显式给了 platform/pathApi/home/tmp/env 任一个
     // 就按参数重算，否则模拟结果会悄悄沿用当前机器那份名单。
-    const simulated = ['platform', 'pathApi', 'home', 'tmp', 'env'].some((key) =>
+    const simulated = ['platform', 'pathApi', 'home', 'tmp', 'env', 'wsl'].some((key) =>
       Object.prototype.hasOwnProperty.call(opts, key),
     )
     if (!simulated && platform === process.platform) {
@@ -1465,6 +1511,7 @@ export function compileRootPolicy(config, opts = {}) {
         tmp: Object.prototype.hasOwnProperty.call(opts, 'tmp') ? opts.tmp : os.tmpdir(),
         env: opts.env || process.env,
         pathApi,
+        wsl,
       })
       builtin = builtin || sets.unsafe
       sharedTemp = sharedTemp || sets.sharedTemp
@@ -1477,6 +1524,7 @@ export function compileRootPolicy(config, opts = {}) {
     __rootPolicy: true,
     platform,
     pathApi,
+    wsl,
     home,
     allowUnsafeRoots: config?.allowUnsafeRoots === true || opts.allowUnsafe === true,
     allow: new Set(allowEntries.keys()),
@@ -1517,7 +1565,7 @@ function resolveRootPolicy(configOrPolicy, opts = {}) {
 function physicalKey(abs, policy) {
   if (policy.platform !== process.platform || policy.pathApi !== path) return null
   try {
-    return storeKey(realpathSync(abs), policy.platform)
+    return storeKey(realpathSync(abs), policy.platform, policy.wsl)
   } catch {
     return null
   }
@@ -1547,7 +1595,7 @@ function realPathMaybeMissing(abs) {
 function physicalKeyMaybeMissing(abs, policy) {
   if (policy.platform !== process.platform || policy.pathApi !== path) return null
   const real = realPathMaybeMissing(abs)
-  return real === null ? null : storeKey(real, policy.platform)
+  return real === null ? null : storeKey(real, policy.platform, policy.wsl)
 }
 
 /**
@@ -1555,11 +1603,11 @@ function physicalKeyMaybeMissing(abs, policy) {
  * 通过最近存在的祖先拼接）。用于 watch 根、进程内 store 缓存和 global store 的别名判定：
  * Windows junction（pnpm、mklink /J）与 POSIX 符号链接访问的是同一个目录，不能各持一份内存状态。
  */
-export function canonicalPathKey(input, platform = process.platform) {
-  const abs = path.resolve(stripWindowsNamespace(input, platform))
-  if (platform !== process.platform) return storeKey(abs, platform)
+export function canonicalPathKey(input, platform = process.platform, wsl = platform === process.platform ? IS_WSL : false, pathApi = path) {
+  const abs = pathApi.resolve(stripWindowsNamespace(input, platform))
+  if (platform !== process.platform || pathApi !== path) return storeKey(abs, platform, wsl)
   const real = realPathMaybeMissing(abs) ?? abs
-  return storeKey(real, platform)
+  return storeKey(real, platform, wsl)
 }
 
 /** `parent` 是否等于 `child` 或它的祖先（按路径分隔符，含子树）。 */
@@ -1577,7 +1625,7 @@ function excludedEntryForAbs(abs, policy) {
   } catch {
     return null
   }
-  const key = storeKey(absResolved, policy.platform)
+  const key = storeKey(absResolved, policy.platform, policy.wsl)
   for (const entry of policy.exclude) {
     if (isInsideKey(entry.key, key, policy.pathApi.sep)) return entry
   }
@@ -1609,18 +1657,19 @@ export function excludedEntryForPath(filePath, configOrPolicy, opts) {
 function unsafeReason(abs, policy = {}) {
   const platform = policy.platform || process.platform
   const pathApi = policy.pathApi || path
-  const key = storeKey(abs, platform)
+  const key = storeKey(abs, platform, policy.wsl)
   const parsed = pathApi.parse(abs)
-  if (key === storeKey(parsed.root, platform)) return 'the filesystem root'
+  if (key === storeKey(parsed.root, platform, policy.wsl)) return 'the filesystem root'
+  if (policy.wsl && isWslWindowsUserProfile(key)) return 'a Windows user profile directory'
   if (policy.home) {
     try {
-      if (key === storeKey(pathApi.resolve(policy.home), platform)) return 'your home directory'
+      if (key === storeKey(pathApi.resolve(policy.home), platform, policy.wsl)) return 'your home directory'
     } catch {
       // 家目录不可解析：继续按临时/系统目录归类
     }
   } else {
     try {
-      if (key === storeKey(path.resolve(os.homedir()), platform)) return 'your home directory'
+      if (key === storeKey(path.resolve(os.homedir()), platform, policy.wsl)) return 'your home directory'
     } catch {
       // 同上
     }
@@ -1650,11 +1699,11 @@ export function rootRejection(root, configOrPolicy, opts) {
     return { kind: 'invalid', field: null, entry: null, reason: 'not a usable directory path' }
   }
   const platform = policy.platform
-  const key = storeKey(abs, platform)
+  const key = storeKey(abs, platform, policy.wsl)
   const physical = physicalKey(abs, policy)
   const keys = physical && physical !== key ? new Set([key, physical]) : new Set([key])
   const parsed = policy.pathApi.parse(abs)
-  if (!parsed.dir || key === storeKey(parsed.root, platform)) {
+  if (!parsed.dir || key === storeKey(parsed.root, platform, policy.wsl) || (policy.wsl && isWslDriveRoot(key))) {
     return { kind: 'filesystem-root', abs, field: null, entry: null, reason: 'the filesystem root' }
   }
   const excluded = excludedEntryForAbs(abs, policy)
@@ -1678,7 +1727,8 @@ export function rootRejection(root, configOrPolicy, opts) {
       reason: 'listed in roots.deny',
     }
   }
-  if ([...keys].some((k) => policy.builtin.has(k)) && !policy.allowUnsafeRoots && ![...keys].some((k) => policy.allow.has(k))) {
+  const builtinHit = [...keys].some((k) => policy.builtin.has(k) || (policy.wsl && isWslWindowsUserProfile(k)))
+  if (builtinHit && !policy.allowUnsafeRoots && ![...keys].some((k) => policy.allow.has(k))) {
     return { kind: 'builtin', abs, field: 'roots.allow', entry: null, reason: unsafeReason(abs, policy) }
   }
   return null

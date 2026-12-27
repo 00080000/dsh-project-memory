@@ -193,7 +193,7 @@ node scripts/bench.mjs /你的/项目路径 [--json] [--samples 100] [--no-pdf] 
 
 ```bash
 npm install
-npm test                    # 1213 项测试
+npm test                    # 1222 项测试
 npm run eval:injection      # 合成池 P/R：精确率 0.93 / 召回率 1.00，另有 3 个 hint-only 场景
 npm run eval:injection -- --store .dsh-project-memory/insights.json   # 用你自己的 store 重放；对照组是硬闸门
 npm run selfcheck:triggers  # 哪些条目还推得动、哪些声明是死的（读你本地的 store）
@@ -201,6 +201,8 @@ npm run bench -- /你的/项目路径   # 对任意项目量索引/查询性能�
 npm run bench:peak          # maxFileSizeMb 的峰值 RSS 预算，1–50 MB 阶梯实测
 npm run schema:size         # 每个工具的固定 prompt 开销：字符数 + 同口径 token 粗估
 ```
+
+在 WSL 内构建客户端前，需要先在该 WSL 发行版里执行 `npm install`。rolldown/lightningcss 的原生构建绑定按平台安装，不能直接复用 Windows 宿主侧生成的 `node_modules`。
 
 发布说明见 [`CHANGELOG.md`](CHANGELOG.md) 与 [GitHub Releases](https://github.com/00080000/dsh-project-memory/releases)。
 

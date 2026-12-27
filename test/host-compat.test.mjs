@@ -17,9 +17,10 @@ const ok = (name) => {
   console.log('  ok', name)
 }
 
-// 已经出过问题的版本都要在名单里：0.3.0-rc.1 是 issue #13；0.2.2-rc.5 是上一轮实测版本。
-const supported = ['0.0.1-rc.1', '0.1.0-rc.1', '0.2.0-rc.1', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0', '0.3.7']
-const unsupported = ['0.0.1-rc.0', '0.4.0-rc.1', '0.4.0', '1.0.0']
+// 已经出过问题的版本都要在名单里：0.4.0-rc.1 是当前实测运行时；0.3.0-rc.1 是 issue #13；
+// 0.2.2-rc.5 是更早一轮实测版本。
+const supported = ['0.0.1-rc.1', '0.1.0-rc.1', '0.2.0-rc.1', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0', '0.3.7', '0.4.0-rc.1', '0.4.0', '0.4.9']
+const unsupported = ['0.0.1-rc.0', '0.4.0-rc.0', '0.5.0-rc.1', '0.5.0', '1.0.0']
 const satisfies = (version, range) => semver.satisfies(version, range, { includePrerelease: true })
 
 // ---- 1. 顶层 engines.dsh：宿主的首选判据，声明后 peer 检查被整体跳过 ----
@@ -28,7 +29,7 @@ const satisfies = (version, range) => semver.satisfies(version, range, { include
   assert.equal(typeof range, 'string', 'engines.dsh 必须是字符串')
   for (const v of supported) assert.ok(satisfies(v, range), `engines.dsh 应接受 ${v}`)
   for (const v of unsupported) assert.ok(!satisfies(v, range), `engines.dsh 应拒绝 ${v}`)
-  ok('engines.dsh 覆盖 0.0.1–0.3.x，并从 0.4 起拒绝')
+  ok('engines.dsh 覆盖 0.0.1–0.4.x，并从 0.5 起拒绝')
 }
 
 // ---- 2. 插件页/市场读 dsh.engines.dsh，两份声明必须同源 ----
@@ -51,11 +52,15 @@ const satisfies = (version, range) => semver.satisfies(version, range, { include
 
 // ---- 4. 开发依赖必须是这批范围里的真实版本：只改范围、不改实测对象等于没测 ----
 {
-  for (const name of ['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools']) {
+  for (const [name, declared] of Object.entries(manifest.devDependencies ?? {})) {
+    if (!name.startsWith('@deepseek-ai/')) continue
     const version = JSON.parse(readFileSync(path.join(root, 'node_modules', name, 'package.json'), 'utf8')).version
-    assert.ok(satisfies(version, manifest.peerDependencies[name]), `${name}@${version} 应落在声明的 peer 范围内`)
+    assert.ok(satisfies(version, declared), `${name}@${version} 应满足 devDependencies ${declared}`)
+    if (manifest.peerDependencies?.[name]) {
+      assert.ok(satisfies(version, manifest.peerDependencies[name]), `${name}@${version} 应落在声明的 peer 范围内`)
+    }
   }
-  ok('devDependencies 实测版本落在声明范围内')
+  ok('@deepseek-ai 开发依赖的实测版本满足声明（有 peer 的同时落在 peer 范围内）')
 }
 
 console.log(`host-compat: ${passed} passed`)
